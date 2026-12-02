@@ -85,7 +85,8 @@ if [[ "$ARCH" != "x86_64" && "$ARCH" != "aarch64" ]]; then
 fi
 
 read_rabbitmq_update () {
-    read -p "$RES_CHOICE_RABBITMQ " CHOICE_INSTALLATION
+    # A closed stdin would repeat the question forever
+    read -r -p "$RES_CHOICE_RABBITMQ " CHOICE_INSTALLATION || [ -n "$CHOICE_INSTALLATION" ] || { echo; echo "Error: no answer on stdin to the RabbitMQ question" >&2; exit 1; }
     case "$CHOICE_INSTALLATION" in
         y|Y )
             ${package_manager} -y remove rabbitmq-server erlang*
