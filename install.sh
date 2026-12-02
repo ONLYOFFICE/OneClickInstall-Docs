@@ -99,7 +99,14 @@ KERNEL=""
 UPDATE="false"
 
 USERNAME=""
-PASSWORD=""
+# docs-install.sh passes the secrets in the environment, a command line parameter still wins; they stay out of the xtrace output
+XTRACE_STATE=""
+[[ $- == *x* ]] && XTRACE_STATE="on"
+set +x
+PASSWORD="${OCI_REGISTRY_PASSWORD:-}"
+JWT_SECRET="${OCI_JWT_SECRET:-}"
+if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+unset OCI_REGISTRY_PASSWORD OCI_JWT_SECRET XTRACE_STATE
 
 INSTALL_DOCUMENT_SERVER="true"
 
@@ -110,7 +117,6 @@ INSTALLATION_TYPE="ENTERPRISE"
 HELP_TARGET="install.sh"
 
 JWT_ENABLED=""
-JWT_SECRET=""
 
 SKIP_HARDWARE_CHECK="false"
 SKIP_VERSION_CHECK="false"
@@ -421,13 +427,40 @@ install_curl () {
     fi
 }
 
+# Installs epel-release only when its signature matches the EPEL key with the pinned fingerprint
+install_epel_release () {
+    local EPEL_DIR EPEL_KEY_FINGERPRINT
+    rpm -q epel-release >/dev/null 2>&1 && return 0
+    case "$REV" in
+        7) EPEL_KEY_FINGERPRINT="91E97D7C4A5E96F17F3E888F6A2FAEA2352C64E5" ;;
+        8) EPEL_KEY_FINGERPRINT="94E279EB8D8F25B21810ADF121EA45AB2F86D6A1" ;;
+        9) EPEL_KEY_FINGERPRINT="FF8AD1344597106ECE813B918A3872BF3228467C" ;;
+        10) EPEL_KEY_FINGERPRINT="7D8D15CBFC4E62688591FB2633D98517E37ED158" ;;
+        *) echo "Warning: no EPEL key is known for release ${REV}, EPEL is not added" >&2; return 1 ;;
+    esac
+    EPEL_DIR=$(mktemp -d) || return 1
+    # A private GNUPGHOME keeps the key check from creating a keyring of root; the rpm of EL7 reports a verified signature as "pgp md5 OK"
+    if curl -fsSL --retry 3 "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-${REV}" -o "${EPEL_DIR}/RPM-GPG-KEY-EPEL" &&
+       [ "$(GNUPGHOME="${EPEL_DIR}" gpg --with-colons --with-fingerprint "${EPEL_DIR}/RPM-GPG-KEY-EPEL" 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}')" = "${EPEL_KEY_FINGERPRINT}" ] &&
+       rpm --import "${EPEL_DIR}/RPM-GPG-KEY-EPEL" &&
+       curl -fsSL --retry 3 "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${REV}.noarch.rpm" -o "${EPEL_DIR}/epel-release.rpm" &&
+       rpmkeys --checksig "${EPEL_DIR}/epel-release.rpm" | grep -qE 'signatures OK|pgp md5 OK' &&
+       yum install -y "${EPEL_DIR}/epel-release.rpm"; then
+        rm -rf "${EPEL_DIR}"
+        return 0
+    fi
+    rm -rf "${EPEL_DIR}"
+    echo "Warning: the EPEL release package could not be verified and installed" >&2
+    return 1
+}
+
 install_jq () {
     if command_exists apt-get; then
         apt-get -y update
         apt-get -y -q install jq
     elif command_exists yum; then
-        rpm -ivh https://dl.fedoraproject.org/pub/epel/epel-release-latest-$REV.noarch.rpm || true
-        yum -y install jq
+        # EPEL is needed only where the distribution has no jq
+        yum -y install jq || { install_epel_release && yum -y install jq; }
     fi
 
     if ! command_exists jq; then
@@ -773,16 +806,32 @@ prepare_docker_desktop () {
 }
 
 docker_login () {
+    # Keep the password out of the xtrace output
+    local XTRACE_STATE=""
+    [[ $- == *x* ]] && XTRACE_STATE="on"
+    set +x
     if [[ -n ${USERNAME} && -n ${PASSWORD}  ]]; then
         echo "$PASSWORD" | docker login ${REGISTRY_URL} --username ${USERNAME} --password-stdin || { echo "Docker authentication failed"; exit 1; }
     fi
+    if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 }
 
 make_directories () {
     mkdir -p "$BASE_DIR/DocumentServer/data/certs" "$BASE_DIR/DocumentServer/logs" "$BASE_DIR/DocumentServer/fonts" "$BASE_DIR/DocumentServer/forgotten" || { echo "Failed to create directories in $BASE_DIR"; exit 1; }
 }
 
+# Prints a quoted curl config line, so a credential reaches curl on stdin instead of its command line
+curl_config_line () {
+    local VALUE="${2//\\/\\\\}"
+    printf '%s = "%s"\n' "$1" "${VALUE//\"/\\\"}"
+}
+
 get_tag_from_registry() {
+    # Keep the credentials and the registry token out of the xtrace output
+    local XTRACE_STATE=""
+    [[ $- == *x* ]] && XTRACE_STATE="on"
+    set +x
+
     if [[ -n ${REGISTRY_URL} ]]; then
         if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
             CREDENTIALS=$(echo -n "$USERNAME:$PASSWORD" | base64)
@@ -793,16 +842,16 @@ get_tag_from_registry() {
         REGISTRY_TAGS_URL="${REGISTRY_URL%/}/v2/${IMAGE}/tags/list"
         JQ_FILTER='.tags[]?'
     else
-        if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
-            CREDENTIALS=${USERNAME:+${PASSWORD:+-u ${USERNAME}:${PASSWORD}}}
-        fi
-        TOKEN=$(curl -fs ${CREDENTIALS} "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${IMAGE}:pull" | jq -r .token)
+        TOKEN=$({ [[ -z ${USERNAME} || -z ${PASSWORD} ]] || curl_config_line user "${USERNAME}:${PASSWORD}"; } \
+            | curl -fs -K - "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${IMAGE}:pull" | jq -r .token)
         AUTH_HEADER="Authorization: Bearer $TOKEN"
         REGISTRY_TAGS_URL="https://registry-1.docker.io/v2/${IMAGE}/tags/list"
         JQ_FILTER='.tags | map(select( test("^99\\.") | not )) | .[]'
     fi
 
-    mapfile -t TAGS_RESP < <(curl -s ${AUTH_HEADER:+-H "$AUTH_HEADER"} "$REGISTRY_TAGS_URL" | jq -r "$JQ_FILTER")
+    mapfile -t TAGS_RESP < <({ [ -z "$AUTH_HEADER" ] || curl_config_line header "$AUTH_HEADER"; } | curl -s -K - "$REGISTRY_TAGS_URL" | jq -r "$JQ_FILTER")
+
+    if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 }
 
 get_available_version() {
@@ -930,11 +979,13 @@ install_document_server () {
             else
                 RUN_DOCUMENT_SERVER="false"
                 echo "The latest version of ONLYOFFICE DOCUMENT SERVER is already installed."
+                install_license "$CURRENT_IMAGE_ID" || exit 1
                 docker start ${DOCUMENT_SERVER_ID}
             fi
         else
             RUN_DOCUMENT_SERVER="false"
             echo "ONLYOFFICE DOCUMENT SERVER is already installed."
+            install_license "$(docker inspect --format='{{.Image}}' "$DOCUMENT_SERVER_ID")" || exit 1
             docker start ${DOCUMENT_SERVER_ID}
         fi
     fi
@@ -948,13 +999,18 @@ install_document_server () {
             args+=(-p 443:443)
         fi
 
+        args+=(-e "JWT_ENABLED=$JWT_ENABLED")
+        args+=(-e "JWT_HEADER=$JWT_HEADER")
+        # The secret reaches docker through a private env file, so it does not show up in the process list
+        local SECRET_ENV_FILE="" XTRACE_STATE=""
+        [[ $- == *x* ]] && XTRACE_STATE="on"
+        set +x
         if [[ -n ${JWT_SECRET} ]]; then
-            args+=(-e "JWT_ENABLED=$JWT_ENABLED")
-            args+=(-e "JWT_HEADER=$JWT_HEADER")
-            args+=(-e "JWT_SECRET=$JWT_SECRET")
-        else
-            args+=(-e "JWT_ENABLED=false")
+            SECRET_ENV_FILE=$(umask 077; mktemp) || { echo "Failed to create a temporary file"; exit 1; }
+            printf 'JWT_SECRET=%s\n' "$JWT_SECRET" > "$SECRET_ENV_FILE"
+            args+=(--env-file "$SECRET_ENV_FILE")
         fi
+        if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 
         if [[ -n ${LETS_ENCRYPT_DOMAIN} ]]; then
             args+=(-e "LETS_ENCRYPT_DOMAIN=$LETS_ENCRYPT_DOMAIN")
@@ -986,7 +1042,9 @@ install_document_server () {
 
         args+=("$DOCUMENT_IMAGE_NAME:$DOCUMENT_VERSION")
 
+        install_license "$DOCUMENT_IMAGE_NAME:$DOCUMENT_VERSION" || exit 1
         docker run --net ${NETWORK} -i -t -d --restart=always "${args[@]}"
+        [ -z "$SECRET_ENV_FILE" ] || rm -f "$SECRET_ENV_FILE"
 
         DOCUMENT_SERVER_ID=$(get_container_id "$DOCUMENT_CONTAINER_NAME")
 
@@ -1032,6 +1090,10 @@ get_random_str () {
 }
 
 set_jwt_secret () {
+    # Keep the secret out of the xtrace output
+    local XTRACE_STATE=""
+    [[ $- == *x* ]] && XTRACE_STATE="on"
+    set +x
     CURRENT_JWT_SECRET=""
 
     if [[ -z ${JWT_SECRET} ]]; then
@@ -1042,10 +1104,22 @@ set_jwt_secret () {
         fi
     fi
 
-    if [[ -z ${JWT_SECRET} ]] && [[ "$UPDATE" != "true" ]]; then
-        JWT_SECRET=$(get_random_str 32)
-        [ $JWT_ENABLED = "true" ] && JWT_MESSAGE='JWT is enabled by default. A random secret is generated automatically. Run the command "docker exec $(sudo docker ps -q) sudo documentserver-jwt-status" to get information about JWT.'
+    # Images since 10.0.3 keep the secret they generated in the Data volume, so an update reuses it even without the old container
+    local SAVED_JWT_SECRET_FILE="$BASE_DIR/DocumentServer/data/.private/jwt_secret"
+    if [[ -z ${JWT_SECRET} ]] && [ -s "$SAVED_JWT_SECRET_FILE" ]; then
+        JWT_SECRET=$(cat "$SAVED_JWT_SECRET_FILE")
     fi
+
+    # A secret is generated only when none exists yet, an update without one would otherwise start with JWT disabled
+    if [[ -z ${JWT_SECRET} ]] && [ "$JWT_ENABLED" = "true" ]; then
+        JWT_SECRET=$(get_random_str 32)
+        if [ "$UPDATE" = "true" ]; then
+            JWT_MESSAGE='No JWT secret of the previous installation was found, a new random secret is generated: set it in the applications that use ONLYOFFICE Docs. Run the command "docker exec $(sudo docker ps -q) sudo documentserver-jwt-status" to get information about JWT.'
+        else
+            JWT_MESSAGE='JWT is enabled by default. A random secret is generated automatically. Run the command "docker exec $(sudo docker ps -q) sudo documentserver-jwt-status" to get information about JWT.'
+        fi
+    fi
+    if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 }
 
 set_jwt_enabled () {
@@ -1195,6 +1269,29 @@ pull_image () {
     exit 1
 }
 
+# Copies the license given with --licensepath and lets only the ds user of the image that runs read it
+install_license () {
+    local LICENSE_FILE="$BASE_DIR/DocumentServer/data/license.lic" DS_PASSWD_ENTRY DS_USER_NAME DS_USER_PASSWORD DS_UID DS_GID DS_USER_REST
+    if [ -n "${DS_LICENSE_PATH:-}" ]; then
+        install -m 600 "$DS_LICENSE_PATH" "$LICENSE_FILE" || return 1
+    fi
+    [ -f "$LICENSE_FILE" ] || return 0
+    # The macOS home directory is private already and Docker Desktop does not keep the file owners
+    if is_macos; then
+        chmod 644 "$LICENSE_FILE"
+        return
+    fi
+    # The uid of ds differs between images, so the owner is set again for the image that runs
+    DS_PASSWD_ENTRY=$(docker run --rm --network none --entrypoint getent "$1" passwd ds 2>/dev/null)
+    IFS=: read -r DS_USER_NAME DS_USER_PASSWORD DS_UID DS_GID DS_USER_REST <<< "$DS_PASSWD_ENTRY"
+    if [[ "$DS_UID" =~ ^[0-9]+$ && "$DS_GID" =~ ^[0-9]+$ ]]; then
+        chown "$DS_UID:$DS_GID" "$LICENSE_FILE" && chmod 640 "$LICENSE_FILE"
+    else
+        echo "Warning: the ds user of the image was not found, the license file stays readable by all users" >&2
+        chmod 644 "$LICENSE_FILE"
+    fi
+}
+
 create_network () {
     docker network inspect "${NETWORK}" &>/dev/null || docker network create --driver bridge "${NETWORK}" >/dev/null
 }
@@ -1262,7 +1359,6 @@ start_installation () {
 
     if [ "$INSTALL_DOCUMENT_SERVER" == "true" ]; then
         pull_document_server
-        [ -z "${DS_LICENSE_PATH:-}" ] || install -m 644 "$DS_LICENSE_PATH" "$BASE_DIR/DocumentServer/data/license.lic" || exit 1
         install_document_server
     elif [ "$INSTALL_DOCUMENT_SERVER" == "pull" ]; then
         pull_document_server

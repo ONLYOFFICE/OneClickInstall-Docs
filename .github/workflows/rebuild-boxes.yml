@@ -3,6 +3,9 @@ name: Rebuild Boxes
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
   cancel-in-progress: true
@@ -11,6 +14,8 @@ jobs:
   vagrant-up:
     name: "Rebuild box with ${{ matrix.box_name }}"
     runs-on: ubuntu-22.04
+    # The environment lets the admins require an approval and hold the HCP secrets
+    environment: release
     defaults:
       run:
         working-directory: tests/vagrant
@@ -31,6 +36,12 @@ jobs:
             box_name: "ubuntu2604"
 
     steps:
+      - name: Check the release branch
+        working-directory: ${{ github.workspace }}
+        run: |
+          # Only a stable branch may publish the boxes used by the update tests
+          [[ "${GITHUB_REF_NAME}" == master || "${GITHUB_REF_NAME}" == release/* || "${GITHUB_REF_NAME}" == hotfix/* ]] || { echo "::error::The boxes can be published only from master, release/* or hotfix/*, not from ${GITHUB_REF_NAME}"; exit 1; }
+
       - name: Free Disk Space
         working-directory: ${{ github.workspace }}
         run: |
@@ -38,7 +49,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android || true
 
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Get update and install vagrant
         working-directory: ${{ github.workspace }}
@@ -49,10 +60,10 @@ jobs:
           sudo echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
           sudo apt update -y
           sudo apt-get install -y vagrant
-          # Temporary install VBox 7.1.12 via curl (.deb) to avoid SSH/NAT issues in 7.1.14
-          VBOX_DEB=$(curl -fsSL https://download.virtualbox.org/virtualbox/7.1.12/MD5SUMS | grep -oE 'virtualbox-7\.1_7\.1\.12-[0-9]+~Ubuntu~jammy_amd64\.deb' | head -n1)
-          [ -n "$VBOX_DEB" ] || { echo "ERROR: could not detect VBox .deb filename"; exit 1; }
+          # Temporary install VBox 7.1.12 via curl (.deb) to avoid SSH/NAT issues in 7.1.14; the checksum is the one in SHA256SUMS of that release
+          VBOX_DEB='virtualbox-7.1_7.1.12-169651~Ubuntu~jammy_amd64.deb'
           curl -fsSL "https://download.virtualbox.org/virtualbox/7.1.12/${VBOX_DEB}" -o /tmp/vbox.deb
+          echo "4c0fcdf436c94cef3d00c01e28684742dad774e4da9aa16319aa96cf4a0c63cd  /tmp/vbox.deb" | sha256sum -c -
           sudo apt-get install -y /tmp/vbox.deb
 
       - name: Install
@@ -80,9 +91,9 @@ jobs:
 
       - name: Download hcp CLI
         if: success()
-        uses: hashicorp/hcp-setup-action@fa6934c14c661dfbe9b6cf9c47ddb41759d625aa # v0
+        uses: hashicorp/hcp-setup-action@fa6934c14c661dfbe9b6cf9c47ddb41759d625aa # v0.1.0
         with:
-          version: latest
+          version: '0.11.0'
 
       - name: Publish box
         if: success()
@@ -101,7 +112,8 @@ jobs:
           export BOX_VERSION
           [[ "$BOX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "BOX_VERSION is invalid: '${BOX_VERSION}'"; exit 1; }
           vagrant package ubuntu --output ${PRODUCT}-${OS_NAME}.box
-          wget https://raw.githubusercontent.com/ONLYOFFICE/ga-common/refs/heads/master/.github/scripts/vagrant_publish.sh
+          # A pinned commit of ga-common, so a change there cannot reach the HCP secrets unreviewed
+          wget https://raw.githubusercontent.com/ONLYOFFICE/ga-common/1c2ee7c30b18321fe92b9be941eb80a69b6c5b3a/.github/scripts/vagrant_publish.sh
           bash ./vagrant_publish.sh
           rm -f ${PRODUCT}-${OS_NAME}.box || true
 

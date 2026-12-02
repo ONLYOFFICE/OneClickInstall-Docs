@@ -35,72 +35,95 @@
  # SPDX-License-Identifier: AGPL-3.0-only
  #
 
-# PARAMETERS from the environment is split into words on purpose
+# PARAMETERS from the environment is split into words on purpose and parsed like the arguments, so its secrets are moved to the environment too
 read -r -a ENV_PARAMS <<< "$PARAMETERS"
-PARAMS=(-it COMMUNITY "${ENV_PARAMS[@]}")
+PARAMS=(-it COMMUNITY)
 DOCKER=""
 LOCAL_SCRIPTS="false"
 HELP="false"
 ENABLE_LOGGING="true"
 
-while [ "$1" != "" ]; do
-    case $1 in
-        -log | --logging )
-            if [ "$2" == "true" ] || [ "$2" == "false" ]; then
-                ENABLE_LOGGING=$2
+parse_arguments () {
+    while [ "$1" != "" ]; do
+        case $1 in
+            -log | --logging )
+                if [ "$2" == "true" ] || [ "$2" == "false" ]; then
+                    ENABLE_LOGGING=$2
+                    shift 2
+                    continue
+                fi
+            ;;
+
+            -ls | --localscripts )
+                if [ "$2" == "true" ] || [ "$2" == "false" ]; then
+                    PARAMS+=("$1")
+                    LOCAL_SCRIPTS=$2
+                    shift
+                fi
+            ;;
+
+            -uni | --uninstall )
+                if [ "$2" == "true" ] || [ "$2" == "false" ]; then
+                    PARAMS+=("$1")
+                    UNINSTALL=$2
+                    shift
+                fi
+            ;;
+
+            -gb | --gitbranch )
+                if [ "$2" != "" ]; then
+                    export GIT_BRANCH=$2
+                    shift 2
+                    continue
+                fi
+            ;;
+
+            --packagepath )
+                [ -n "$2" ] || { echo "Error: --packagepath requires a file path" >&2; exit 1; }
+                export DS_PACKAGE_PATH="$2"
+                DOCKER="false"
                 shift 2
                 continue
-            fi
-        ;;
+            ;;
 
-        -ls | --localscripts )
-            if [ "$2" == "true" ] || [ "$2" == "false" ]; then
-                PARAMS+=("$1")
-                LOCAL_SCRIPTS=$2
-                shift
-            fi
-        ;;
-
-        -uni | --uninstall )
-            if [ "$2" == "true" ] || [ "$2" == "false" ]; then
-                PARAMS+=("$1")
-                UNINSTALL=$2
-                shift
-            fi
-        ;;
-
-        -gb | --gitbranch )
-            if [ "$2" != "" ]; then
-                export GIT_BRANCH=$2
+            --licensepath )
+                [ -n "$2" ] || { echo "Error: --licensepath requires a file path" >&2; exit 1; }
+                export DS_LICENSE_PATH="$2"
                 shift 2
                 continue
-            fi
-        ;;
+            ;;
 
-        --packagepath )
-            [ -n "$2" ] || { echo "Error: --packagepath requires a file path" >&2; exit 1; }
-            export DS_PACKAGE_PATH="$2"
-            DOCKER="false"
-            shift 2
-            continue
-        ;;
+            # Secrets reach the installer through the environment, so they are not in its command line
+            -p | --password )
+                if [ -n "$2" ]; then
+                    export OCI_REGISTRY_PASSWORD="$2"
+                    shift 2
+                    continue
+                fi
+            ;;
 
-        --licensepath )
-            [ -n "$2" ] || { echo "Error: --licensepath requires a file path" >&2; exit 1; }
-            export DS_LICENSE_PATH="$2"
-            shift 2
-            continue
-        ;;
+            -js | --jwtsecret )
+                if [ -n "$2" ]; then
+                    export OCI_JWT_SECRET="$2"
+                    shift 2
+                    continue
+                fi
+            ;;
 
-        "-?" | -h | --help )
-            HELP="true"
-            DOCKER="true"
-            PARAMS+=(-ht "$(basename "$0")")
-        ;;
-    esac
-    PARAMS+=("$1")
-    shift
-done
+            "-?" | -h | --help )
+                HELP="true"
+                DOCKER="true"
+                PARAMS+=(-ht "$(basename "$0")")
+            ;;
+        esac
+        PARAMS+=("$1")
+        shift
+    done
+}
+
+# Parsed apart, so a flag without its value at the end of PARAMETERS cannot take the first argument as the value
+parse_arguments "${ENV_PARAMS[@]}"
+parse_arguments "$@"
 
 root_checking () {
 	# Docker Desktop runs per user, root is refused by the macOS block at the top

@@ -175,6 +175,14 @@ if [ -z "${INSTALLATION_TYPE}" ]; then
     INSTALLATION_TYPE=${INSTALLATION_TYPE:-ENTERPRISE}
 fi
 
+# docs-install.sh passes the secret in the environment, the command line parameter still wins; it stays out of the xtrace output
+XTRACE_STATE=""
+[[ $- == *x* ]] && XTRACE_STATE="on"
+set +x
+DS_JWT_SECRET=${DS_JWT_SECRET:-${OCI_JWT_SECRET:-}}
+if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+unset OCI_JWT_SECRET XTRACE_STATE
+
 if [ -z "${UPDATE}" ]; then
     UPDATE="false"
 fi

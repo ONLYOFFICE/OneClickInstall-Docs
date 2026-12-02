@@ -59,6 +59,9 @@ on:
   schedule:
     - cron: '0 21 * * 0'
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
   cancel-in-progress: true
@@ -93,6 +96,7 @@ jobs:
               "ubuntu2404":      ["Ubuntu 24.04",      "onlyoffice", "base-ubuntu2404"],
               "ubuntu2604":      ["Ubuntu 26.04",      "onlyoffice", "base-ubuntu2604"]
             }
+          DISTROS_INPUT: ${{ github.event.inputs.distros }}
         run: |
           declare -A os_set
 
@@ -101,7 +105,6 @@ jobs:
             for os in $(jq -r 'keys[] | select(. != "rhel7" and . != "centos7")' <<< "$OS_MAP"); do os_set["$os"]=1; done
           # Handle individual distro selection (only when no override flags set)
           elif [[ "${{ github.event.inputs.deb_build }}" != "true" && "${{ github.event.inputs.rpm_build }}" != "true" ]]; then
-            DISTROS_INPUT="${{ github.event.inputs.distros }}"
             for os in ${DISTROS_INPUT//,/ }; do
               os_trimmed="$(echo "$os" | xargs)"
               [[ -n "$os_trimmed" ]] && os_set["$os_trimmed"]=1
@@ -158,7 +161,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android || true
 
       - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download package
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.package_url != ''
@@ -183,10 +186,10 @@ jobs:
           sudo echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
           sudo apt update -y
           sudo apt-get install -y vagrant aria2
-          # Temporary install VBox 7.1.12 via curl (.deb) to avoid SSH/NAT issues in 7.1.14
-          VBOX_DEB=$(curl -fsSL https://download.virtualbox.org/virtualbox/7.1.12/MD5SUMS | grep -oE 'virtualbox-7\.1_7\.1\.12-[0-9]+~Ubuntu~jammy_amd64\.deb' | head -n1)
-          [ -n "$VBOX_DEB" ] || { echo "ERROR: could not detect VBox .deb filename"; exit 1; }
+          # Temporary install VBox 7.1.12 via curl (.deb) to avoid SSH/NAT issues in 7.1.14; the checksum is the one in SHA256SUMS of that release
+          VBOX_DEB='virtualbox-7.1_7.1.12-169651~Ubuntu~jammy_amd64.deb'
           curl -fsSL "https://download.virtualbox.org/virtualbox/7.1.12/${VBOX_DEB}" -o /tmp/vbox.deb
+          echo "4c0fcdf436c94cef3d00c01e28684742dad774e4da9aa16319aa96cf4a0c63cd  /tmp/vbox.deb" | sha256sum -c -
           sudo apt-get install -y /tmp/vbox.deb
 
       - name: "Boot VM for ${{matrix.name}}"
@@ -336,7 +339,7 @@ jobs:
         sudo rm -rf /usr/local/lib/android || true
 
     - name: Checkout code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
     - name: Prepare Enterprise license
       if: env.INSTALLATION_TYPE == 'enterprise'
@@ -348,7 +351,7 @@ jobs:
         set -eux
         install_args="--skiphardwarecheck true"
         [[ "${{ github.event_name }}" == "schedule" ]] && source_args="-ds true" || { source_args="-ds false -v ${VER} -tr true"; install_args+=" --localscripts true"; }
-        sudo timeout --kill-after=60s 15m bash tests/vagrant/install.sh $source_args -it '${{ github.event.inputs.installationtype || 'enterprise' }}' -arg "$install_args"
+        sudo timeout --kill-after=60s 15m bash tests/vagrant/install.sh $source_args -it "$INSTALLATION_TYPE" -arg "$install_args"
 
     - name: Health check
       timeout-minutes: 10
