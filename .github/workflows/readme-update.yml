@@ -25,7 +25,9 @@ jobs:
 
       - name: Install yq
         env:
+          # renovate: datasource=github-releases depName=mikefarah/yq extractVersion=^(?<version>v[0-9]+\.[0-9]+\.[0-9]+)$
           YQ_VERSION: v4.54.3
+          # checksum: mikefarah/yq https://github.com/mikefarah/yq/releases/download/{{version}}/yq_linux_amd64
           YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
         run: |
           curl -fsSL --retry 3 "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" -o "${RUNNER_TEMP}/yq"
