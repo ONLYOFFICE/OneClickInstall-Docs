@@ -73,6 +73,8 @@ install_epel_release () {
         10) EPEL_KEY_FINGERPRINT="7D8D15CBFC4E62688591FB2633D98517E37ED158" ;;
         *) echo "Warning: no EPEL key is known for release ${REV}, EPEL is not added" >&2; return 1 ;;
     esac
+    # Minimal EL10 images ship no gpg, which reads the key fingerprint below; check it again in case the package gives no gpg command
+    { command -v gpg >/dev/null 2>&1 || { ${package_manager} -y install gnupg2 && command -v gpg >/dev/null 2>&1; }; } || { echo "Error: gpg is required to verify the EPEL key and could not be installed" >&2; return 1; }
     EPEL_DIR=$(mktemp -d) || return 1
     # A private GNUPGHOME keeps the key check from creating a keyring of root; the rpm of EL7 reports a verified signature as "pgp md5 OK"
     if curl -fsSL --retry 3 "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-${REV}" -o "${EPEL_DIR}/RPM-GPG-KEY-EPEL" &&
