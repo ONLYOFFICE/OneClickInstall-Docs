@@ -44,16 +44,60 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -eux
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.gpg
+          # virtualbox.org and hashicorp.com answer 504 or stall now and then: retry instead of failing the job
+          fetch() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --speed-limit 10240 --speed-time 60 "$@"; }
+          fetch --max-time 120 https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.gpg
           sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg /tmp/hashicorp.gpg
           sudo echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
-          sudo apt update -y
-          sudo apt-get install -y vagrant
+          sudo apt-get -o Acquire::Retries=5 update -y
+          sudo apt-get -o Acquire::Retries=5 install -y vagrant
           # Temporary install VBox 7.1.12 via curl (.deb) to avoid SSH/NAT issues in 7.1.14
-          VBOX_DEB=$(curl -fsSL https://download.virtualbox.org/virtualbox/7.1.12/MD5SUMS | grep -oE 'virtualbox-7\.1_7\.1\.12-[0-9]+~Ubuntu~jammy_amd64\.deb' | head -n1)
+          VBOX_DEB=$(fetch --max-time 120 https://download.virtualbox.org/virtualbox/7.1.12/MD5SUMS | grep -oE 'virtualbox-7\.1_7\.1\.12-[0-9]+~Ubuntu~jammy_amd64\.deb' | head -n1)
           [ -n "$VBOX_DEB" ] || { echo "ERROR: could not detect VBox .deb filename"; exit 1; }
-          curl -fsSL "https://download.virtualbox.org/virtualbox/7.1.12/${VBOX_DEB}" -o /tmp/vbox.deb
+          fetch "https://download.virtualbox.org/virtualbox/7.1.12/${VBOX_DEB}" -o /tmp/vbox.deb
           sudo apt-get install -y /tmp/vbox.deb
+
+      - name: Boot VM
+        timeout-minutes: 55
+        env:
+          DISTR: ${{ matrix.distr }}
+          RAM: '8192'
+          CPU: '3'
+          OS: ${{ matrix.os }}
+        run: |
+          set -eux
+
+          # retrying a boot on this same runner can't help if the host never exposed VT-x/AMD-V at all
+          if ! grep -qE 'vmx|svm' /proc/cpuinfo || ! VBoxManage list hostinfo | grep -qiE '^Processor supports HW virtualization:\s*yes'; then
+            echo "::error::This runner host doesn't expose hardware virtualization to VirtualBox, re-run the job for a different host"
+            exit 1
+          fi
+
+          # download the box outside the timed boot so a slow download doesn't eat the boot time
+          vagrant box add --provider virtualbox "${DISTR}/${OS}" || echo "Box download failed or the box is already there, vagrant up will handle it"
+
+          # VM boot on shared runners is flaky: destroy and retry once on failure or hang
+          timeout --kill-after=60s 20m vagrant up --no-provision --provider=virtualbox || {
+            echo "VM boot failed or timed out after 20 minutes, retrying..."
+            echo "--- host diagnostics ---"
+            VBoxManage list hostinfo || true
+            dmesg 2>/dev/null | tail -50 || true
+            # power off first: the VBoxHeadless command line carries the VM name vagrant_*, so pkill below would kill it uncleanly
+            for vm_id in $(timeout 60 VBoxManage list runningvms 2>/dev/null | awk -F'"' '$2 ~ /^vagrant_/ {print $2}'); do
+              timeout 60 VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
+            done
+            pkill -TERM -f '[v]agrant|[r]uby.*vagrant' || true
+            sleep 5
+            pkill -KILL -f '[v]agrant|[r]uby.*vagrant' || true
+            timeout --kill-after=30s 120 vagrant destroy --force || {
+              # a destroy cut short leaves the VM registered and .vagrant pointing at it, so the retry would reuse it
+              for vm_id in $(timeout 60 VBoxManage list vms 2>/dev/null | awk -F'"' '$2 ~ /^vagrant_/ {print $2}'); do
+                timeout 60 VBoxManage unregistervm "$vm_id" --delete 2>/dev/null || true
+              done
+              rm -rf .vagrant || true
+            }
+            timeout --kill-after=60s 20m vagrant up --no-provision --provider=virtualbox
+          }
 
       - name: Install
         timeout-minutes: 90
@@ -67,7 +111,7 @@ jobs:
           set -eux
           export DOWNLOAD_SCRIPT='-ds false'
           export ARGUMENTS="-arg '--skiphardwarecheck true'"
-          vagrant up --provider=virtualbox
+          vagrant provision
 
       - name: Health check
         run: |
