@@ -83,3 +83,6 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         systemctl enable --now "$SVC"
     done
 fi
+
+# The packages above may have upgraded OpenSSL past the installed OpenSSH; repair it before anything else can fail
+repair_openssh_after_openssl_upgrade
