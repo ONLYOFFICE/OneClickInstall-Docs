@@ -79,13 +79,13 @@ prepare_vm() {
       cat <<'EOF' | sudo tee /etc/yum.repos.d/centos-stream-9.repo >/dev/null
 [centos9s-baseos]
 name=CentOS Stream 9 - BaseOS
-baseurl=https://mirror.stream.centos.org/9-stream/BaseOS/x86_64/os/
+baseurl=https://mirror.stream.centos.org/9-stream/BaseOS/$basearch/os/
 enabled=1
 gpgcheck=0
 
 [centos9s-appstream]
 name=CentOS Stream 9 - AppStream
-baseurl=https://mirror.stream.centos.org/9-stream/AppStream/x86_64/os/
+baseurl=https://mirror.stream.centos.org/9-stream/AppStream/$basearch/os/
 enabled=1
 gpgcheck=0
 EOF

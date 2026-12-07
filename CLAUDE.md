@@ -28,6 +28,7 @@ install-RedHat/       — RedHat-specific scripts
   tools.sh            — Utility functions
   uninstall.sh        — Uninstall
 tests/vagrant/        — Vagrant multi-OS test infrastructure
+tests/arm/            — ARM64 CI: Debian/CentOS Stream systemd-nspawn guests on arm64 runners
 tests/smoke/          — Selenium smoke tests: editors open/edit/save via the test example
 ```
 
@@ -68,7 +69,7 @@ SERVER_URL=http://<host> CHECK_ADMINPANEL=true python3 -m pytest tests/smoke/tes
 
 Smoke test env vars: `SERVER_URL` (default `http://localhost`), `INSTALLATION_TYPE` (native edition; EE/DE require AdminPanel by default), `CHECK_ADMINPANEL` (true|false overrides that default), `EXPECTED_VERSION`, `SELENIUM_REMOTE_URL`, `CHROME_BIN`/`CHROMEDRIVER_PATH`. Docker allows a missing panel (404); native checks use package metadata for Community. On Windows set `PYTHONUTF8=1`.
 
-CI coverage: docker workflow tests a community+enterprise matrix (`4testing-*` images on branches, stable on `master`) and waits for real readiness — container healthy, then the entrypoint's final log-tail process (fonts/static/plugins generation finished). Vagrant jobs reach the VM through forwarded `localhost:8080`; nginx inside the VM also listens on 8080 so server-side URLs built from the Host header resolve.
+CI coverage: docker workflow tests a community+enterprise matrix (`4testing-*` images on branches, stable on `master`) and waits for real readiness — container healthy, then the entrypoint's final log-tail process (fonts/static/plugins generation finished). Vagrant jobs reach the VM through forwarded `localhost:8080`; nginx inside the VM also listens on 8080 so server-side URLs built from the Host header resolve. ARM64 (`arm64-install` job in `ci-docs-test.yml`, keys `*-arm` in `OS_MAP` with distr `arm` and the runner label): Ubuntu 22.04/24.04/26.04 install on the arm64 runner itself, Debian 12/13 and CentOS Stream 9/10 in a systemd-nspawn guest booted by `tests/arm/package-install.sh` (debootstrap / exported `quay.io/centos/centos` rootfs, host network, guest processes visible from the runner). `package_url` runs skip ARM (the package is x86_64).
 
 Supported OS: RHEL 8/9, CentOS 8-10 Stream, Amazon Linux 2023, Debian 11-13, Ubuntu 20.04/22.04/24.04/26.04, ARM64. macOS (Docker Desktop, Docker install only): the scripts run without sudo and re-exec under Homebrew bash with GNU tools (block at the top of `install.sh`; the `docs-install.sh` wrapper stays bash 3.2 compatible). CI: the `macOS-script-check` job in `ci-docker-install.yml` runs `.github/scripts/macos-check/check.sh` on `macos-26` against a fake docker (no VM, no containers). There is no real macOS install in CI: Apple Silicon runners cannot start a Docker VM and the VM on the Intel ones is very slow.
 

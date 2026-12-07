@@ -191,16 +191,16 @@ The installation scripts support the following operating systems, which are **re
 - RHEL 8
 - RHEL 9
 - CentOS 8 Stream
-- CentOS 9 Stream
-- CentOS 10 Stream
+- CentOS 9 Stream (x86_64, ARM64)
+- CentOS 10 Stream (x86_64, ARM64)
 - Amazon Linux 2023
 - Debian 11
-- Debian 12
-- Debian 13
+- Debian 12 (x86_64, ARM64)
+- Debian 13 (x86_64, ARM64)
 - Ubuntu 20.04
-- Ubuntu 22.04
-- Ubuntu 24.04
-- Ubuntu 26.04
+- Ubuntu 22.04 (x86_64, ARM64)
+- Ubuntu 24.04 (x86_64, ARM64)
+- Ubuntu 26.04 (x86_64, ARM64)
 <!-- OS-SUPPORT-LIST-END -->
 
 EL7 requires a compatible package built on request. Contact support and install it with `--packagepath`.

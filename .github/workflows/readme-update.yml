@@ -37,10 +37,14 @@ jobs:
       - name: Update OS list in README
         working-directory: ${{ github.event.repository.name }}
         run: |
+          # Entries with distr "arm" are named "<OS> [ARM]": merge them into the matching x86 entry as "<OS> (x86_64, ARM64)"
           {
             echo '<!-- OS-SUPPORT-LIST-START -->'
             yq -o=json '.jobs.prepare.steps[] | select(.id == "set-matrix").env' .github/workflows/ci-docs-test.yml \
-              | jq -er '(.OS_MAP | fromjson) as $map | (.OS_ORDER | split(" "))[] | select(. != "rhel7" and . != "centos7") | "- " + $map[.][0]'
+              | jq -er '(.OS_MAP | fromjson) as $map
+                  | [$map[] | select(.[1] == "arm") | .[0] | sub(" \\[ARM\\]$"; "")] as $arm
+                  | (.OS_ORDER | split(" "))[] | select(. != "rhel7" and . != "centos7" and $map[.][1] != "arm")
+                  | $map[.][0] | "- " + (if IN($arm[]) then . + " (x86_64, ARM64)" else . end)'
             echo '<!-- OS-SUPPORT-LIST-END -->'
           } > os_block.tmp
 

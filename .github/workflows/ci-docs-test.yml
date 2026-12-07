@@ -34,7 +34,13 @@ on:
           ubuntu2204,
           ubuntu2404,
           ubuntu2604,
-          ubuntu2404-arm
+          centos9s-arm,
+          centos10-arm,
+          debian12-arm,
+          debian13-arm,
+          ubuntu2204-arm,
+          ubuntu2404-arm,
+          ubuntu2604-arm
       deb_build:
         type: boolean
         description: "Override: All DEB-based distros"
@@ -71,13 +77,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      arm_matrix: ${{ steps.set-matrix.outputs.arm_matrix }}
+      has_x86: ${{ steps.set-matrix.outputs.has_x86 }}
+      has_arm: ${{ steps.set-matrix.outputs.has_arm }}
       version: ${{ steps.get-version.outputs.version }}
     steps:
 
       - name: Set matrix names
         id: set-matrix
         env:
-          OS_ORDER: rhel7 rhel8 rhel9 centos7 centos8s centos9s centos10 amazonlinux2023 debian11 debian12 debian13 ubuntu2004 ubuntu2204 ubuntu2404 ubuntu2604
+          # A package from package_url is built for one architecture, x86_64
+          PACKAGE_URL_SET: ${{ github.event.inputs.package_url != '' }}
+          OS_ORDER: rhel7 rhel8 rhel9 centos7 centos8s centos9s centos10 amazonlinux2023 debian11 debian12 debian13 ubuntu2004 ubuntu2204 ubuntu2404 ubuntu2604 centos9s-arm centos10-arm debian12-arm debian13-arm ubuntu2204-arm ubuntu2404-arm ubuntu2604-arm
+          # x86_64: [name, Vagrant box organization, box]; ARM64: [name, "arm", runner label] plus [guest distro, version] for a systemd-nspawn guest
           OS_MAP: |
             {
               "rhel7":           ["RHEL 7",            "generic",    "rhel7"],
@@ -94,7 +106,14 @@ jobs:
               "ubuntu2004":      ["Ubuntu 20.04",      "onlyoffice", "base-ubuntu2004"],
               "ubuntu2204":      ["Ubuntu 22.04",      "onlyoffice", "base-ubuntu2204"],
               "ubuntu2404":      ["Ubuntu 24.04",      "onlyoffice", "base-ubuntu2404"],
-              "ubuntu2604":      ["Ubuntu 26.04",      "onlyoffice", "base-ubuntu2604"]
+              "ubuntu2604":      ["Ubuntu 26.04",      "onlyoffice", "base-ubuntu2604"],
+              "centos9s-arm":    ["CentOS 9 Stream [ARM]",  "arm", "ubuntu-24.04-arm", "centos", "9"],
+              "centos10-arm":    ["CentOS 10 Stream [ARM]", "arm", "ubuntu-24.04-arm", "centos", "10"],
+              "debian12-arm":    ["Debian 12 [ARM]",        "arm", "ubuntu-24.04-arm", "debian", "12"],
+              "debian13-arm":    ["Debian 13 [ARM]",        "arm", "ubuntu-24.04-arm", "debian", "13"],
+              "ubuntu2204-arm":  ["Ubuntu 22.04 [ARM]",     "arm", "ubuntu-22.04-arm"],
+              "ubuntu2404-arm":  ["Ubuntu 24.04 [ARM]",     "arm", "ubuntu-24.04-arm"],
+              "ubuntu2604-arm":  ["Ubuntu 26.04 [ARM]",     "arm", "ubuntu-26.04-arm"]
             }
           DISTROS_INPUT: ${{ github.event.inputs.distros }}
         run: |
@@ -119,12 +138,22 @@ jobs:
           [[ "${{ github.event.inputs.rpm_build }}" == "true" ]] && \
             for os in $(jq -r 'to_entries[] | select((.value[0] | test("CentOS|RHEL|Amazon")) and (.key != "rhel7" and .key != "centos7")) | .key' <<< "$OS_MAP"); do os_set["$os"]=1; done
 
-          # Build matrix in defined order
-          matrix=$(jq -c -n --argjson map "$OS_MAP" --arg order "$OS_ORDER" \
-            --argjson list "$(printf '%s\n' "${!os_set[@]}" | jq -R . | jq -s .)" \
-            '{include: [($order | split(" "))[] | select(. as $k | $list[] == $k) | {name: $map[.][0], os: ($map[.][2] // .), distr: $map[.][1]}]}')
+          if [[ "$PACKAGE_URL_SET" == "true" ]]; then
+            for os in "${!os_set[@]}"; do [[ "$os" != *-arm ]] || unset "os_set[$os]"; done
+          fi
 
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          # Build the matrices in the defined order
+          all=$(jq -c -n --argjson map "$OS_MAP" --arg order "$OS_ORDER" \
+            --argjson list "$(printf '%s\n' "${!os_set[@]}" | jq -R 'select(length > 0)' | jq -s .)" \
+            '[($order | split(" "))[] | select(. as $k | $list | index($k)) | {name: $map[.][0], os: ($map[.][2] // .), distr: $map[.][1]} + (if $map[.][3] then {guest: $map[.][3], version: $map[.][4]} else {} end)]')
+
+          # Entries with distr "arm" run on arm64 runners (os holds the runner label), the rest in Vagrant VMs
+          {
+            echo "matrix=$(jq -c '{include: map(select(.distr != "arm"))}' <<< "$all")"
+            echo "arm_matrix=$(jq -c '{include: map(select(.distr == "arm") | {name, runner: .os} + (if has("guest") then {guest, version} else {} end))}' <<< "$all")"
+            echo "has_x86=$(jq 'map(select(.distr != "arm")) | length > 0' <<< "$all")"
+            echo "has_arm=$(jq 'map(select(.distr == "arm")) | length > 0' <<< "$all")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Get latest release version
         id: get-version
@@ -141,6 +170,7 @@ jobs:
   vagrant-up:
     name: "${{ matrix.name }}"
     needs: [prepare]
+    if: needs.prepare.outputs.has_x86 == 'true'
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -329,43 +359,77 @@ jobs:
           vagrant destroy --force || true
           vagrant global-status --prune || true
 
-  arm-native:
-    name: "Ubuntu 24.04 [ARM]"
+  arm64-install:
+    name: "${{ matrix.name }}"
     needs: [prepare]
-    if: github.event.inputs.rpm_build != 'true' && github.event.inputs.package_url == '' && (github.event_name == 'schedule' || github.event_name == 'push' || contains(github.event.inputs.distros, 'ubuntu2404-arm'))
-    runs-on: ubuntu-24.04-arm
+    # Ubuntu runs on the arm64 runner itself; Debian and CentOS Stream run in systemd-nspawn guests (tests/arm/package-install.sh)
+    if: needs.prepare.outputs.has_arm == 'true'
+    runs-on: ${{ matrix.runner }}
     env:
       VER: ${{ needs.prepare.outputs.version }}
       LICENSE_ENTERPRISE: ${{ secrets.LICENSE_ENTERPRISE }}
       INSTALLATION_TYPE: ${{ github.event.inputs.installationtype || 'enterprise' }}
+      GUEST_DISTRO: ${{ matrix.guest }}
+      GUEST_VERSION: ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix: ${{fromJSON(needs.prepare.outputs.arm_matrix)}}
+
     steps:
     - name: Free Disk Space
+      if: matrix.guest == ''
       run: |
         sudo rm -rf /usr/local/lib/android || true
+        # The runner image ships web servers a fresh host does not have: the distro nginx would be swapped for nginx.org's and left stopped
+        sudo systemctl stop nginx apache2 2>/dev/null || true
+        sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y 'nginx*' 'apache2*' || true
 
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+    - name: Boot guest
+      if: matrix.guest != ''
+      timeout-minutes: 25
+      run: bash tests/arm/package-install.sh boot
+
     - name: Prepare Enterprise license
       if: env.INSTALLATION_TYPE == 'enterprise'
-      run: (umask 077; printf '%s' "$LICENSE_ENTERPRISE" > /tmp/docs-license.lic)
+      run: |
+        if [[ -n "$GUEST_DISTRO" ]]; then
+          printf '%s' "$LICENSE_ENTERPRISE" | bash tests/arm/package-install.sh license
+        else
+          (umask 077; printf '%s' "$LICENSE_ENTERPRISE" > /tmp/docs-license.lic)
+        fi
 
     - name: Install
+      id: install
       timeout-minutes: 20
       run: |
         set -eux
         install_args="--skiphardwarecheck true"
-        [[ "${{ github.event_name }}" == "schedule" ]] && source_args="-ds true" || { source_args="-ds false -v ${VER} -tr true"; install_args+=" --localscripts true"; }
-        sudo timeout --kill-after=60s 15m bash tests/vagrant/install.sh $source_args -it "$INSTALLATION_TYPE" -arg "$install_args"
+        if [[ "${{ github.event_name }}" == "schedule" ]]; then
+          ARGS=(-ds true)
+        else
+          ARGS=(-ds false -v "${VER}" -tr true)
+          install_args+=" --localscripts true"
+        fi
+        ARGS+=(-it "$INSTALLATION_TYPE" -arg "$install_args")
+        if [[ -n "$GUEST_DISTRO" ]]; then
+          timeout --kill-after=60s 15m bash tests/arm/package-install.sh install "${ARGS[@]}"
+        else
+          sudo timeout --kill-after=60s 15m bash tests/vagrant/install.sh "${ARGS[@]}"
+        fi
 
     - name: Health check
       timeout-minutes: 10
-      run: sudo bash tests/vagrant/post-install.sh healthcheck "$INSTALLATION_TYPE"
+      run: |
+        if [[ -n "$GUEST_DISTRO" ]]; then exec bash tests/arm/package-install.sh healthcheck "$INSTALLATION_TYPE"; fi
+        sudo bash tests/vagrant/post-install.sh healthcheck "$INSTALLATION_TYPE"
 
     - name: Smoke test
       timeout-minutes: 10
       run: |
-        # Health check starts example; wait for background fonts/static generation.
+        # Health check starts example; wait for background fonts/static generation (guest processes are visible from the runner).
         timeout 5m bash -c 'while pgrep -f "documentserver-(generate-allfonts|static-gzip)" >/dev/null; do sleep 5; done'
 
         # arm64 runners have no Chrome/chromedriver builds — fall back to the selenium container there
@@ -380,11 +444,23 @@ jobs:
         PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q --disable-pip-version-check -r tests/smoke/requirements.txt
         python3 -m pytest tests/smoke/test_docs_smoke.py -v -s
 
+    # Before the uninstall, which removes the logs of a failed health check or smoke test
     - name: Collect logs
       if: failure()
-      run: sudo bash tests/vagrant/post-install.sh logs
+      run: |
+        if [[ -n "$GUEST_DISTRO" ]]; then exec bash tests/arm/package-install.sh logs; fi
+        sudo bash tests/vagrant/post-install.sh logs
 
+    # Run even when the health check or the smoke test failed, as long as the install itself succeeded
     - name: Uninstall
+      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
       timeout-minutes: 10
       run: |
+        if [[ -n "$GUEST_DISTRO" ]]; then
+          exec bash tests/arm/package-install.sh uninstall ${{ github.event_name != 'schedule' && '--localscripts true' || '' }}
+        fi
         sudo bash tests/vagrant/post-install.sh uninstall ${{ github.event_name != 'schedule' && '--localscripts true' || '' }}
+
+    - name: Stop guest
+      if: always() && matrix.guest != ''
+      run: bash tests/arm/package-install.sh cleanup
