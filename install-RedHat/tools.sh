@@ -79,11 +79,13 @@ if [ "$SKIP_HARDWARE_CHECK" != "true" ]; then
 fi
 
 read_rabbitmq_update () {
-    read -p "$RES_CHOICE_RABBITMQ " CHOICE_INSTALLATION
+    read -r -p "$RES_CHOICE_RABBITMQ " CHOICE_INSTALLATION || [ -n "${CHOICE_INSTALLATION}" ] || { echo "Error: no answer to the RabbitMQ question, standard input is closed" >&2; exit 1; }
     case "$CHOICE_INSTALLATION" in
         y|Y )
-            ${package_manager} -y remove rabbitmq-server erlang*
-            rm -rf /var/lib/rabbitmq/mnesia/*@localhost
+            # Stop the broker before wiping its data: a running node writes to mnesia on shutdown, and the node is named after the host, not localhost
+            systemctl stop rabbitmq-server || true
+            ${package_manager} -y remove rabbitmq-server 'erlang*'
+            rm -rf /var/lib/rabbitmq/mnesia
         ;;
 
         n|N )
@@ -91,7 +93,7 @@ read_rabbitmq_update () {
         ;;
 
         * )
-            echo $RES_CHOICE
+            echo "$RES_CHOICE"
             read_rabbitmq_update
         ;;
     esac

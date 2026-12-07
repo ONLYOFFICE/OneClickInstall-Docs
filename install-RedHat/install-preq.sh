@@ -89,6 +89,7 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         ERLANG_LATEST_URL=$(curl -s https://api.github.com/repos/rabbitmq/erlang-rpm/releases | jq -r --arg rev "$REV" \
             --arg major "$(repoquery --disablerepo='*' --enablerepo='rabbitmq_rabbitmq-server' --latest-limit=1 --requires rabbitmq-server | sed -n 's/^erlang >= \([0-9][0-9]*\)\..*/\1/p' | head -n1)" \
             '.[] | .assets[]? | select(.name | test("^erlang-" + $major + "\\.[0-9.]+-1\\.el" + $rev + "\\.aarch64\\.rpm$")) | .browser_download_url' | head -n1)
+        [ -n "${ERLANG_LATEST_URL}" ] || { echo "Error: no matching aarch64 Erlang package found in the rabbitmq/erlang-rpm releases on GitHub" >&2; exit 1; }
         ${package_manager} install -y "${ERLANG_LATEST_URL}"
     else
         curl -s https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh | os="${_rabbit_dist}" dist="${_rabbit_ver}" bash
@@ -110,8 +111,9 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         sed -i "s/^#\?password_encryption = .*/password_encryption = 'scram-sha-256'/" /var/lib/pgsql/data/postgresql.conf
     fi
 
+    # Name the service that failed to start and where to look, instead of a bare systemctl error
     for SVC in ${REDIS_PACKAGE} rabbitmq-server postgresql; do
-        systemctl enable --now "$SVC"
+        systemctl enable --now "$SVC" || { echo "Failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}" >&2; exit 1; }
     done
 fi
 

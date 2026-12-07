@@ -58,6 +58,7 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         dnf -y install jq
         ERLANG_LATEST_URL=$(curl -s https://api.github.com/repos/rabbitmq/erlang-rpm/releases | \
             jq -r '.[] | .assets[]? | select(.name | test("erlang-[0-9\\.]+-1\\.el9\\.aarch64\\.rpm$")) | .browser_download_url' | head -n1)
+        [ -n "${ERLANG_LATEST_URL}" ] || { echo "Error: no matching aarch64 Erlang package found in the rabbitmq/erlang-rpm releases on GitHub" >&2; exit 1; }
         dnf install -y "${ERLANG_LATEST_URL}"
     else
         curl -s https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh | os=el dist=9 bash
@@ -79,8 +80,9 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
     sed -E -i "s/(host\s+(all|replication)\s+all\s+(127\.0\.0\.1\/32|\:\:1\/128)\s+)(ident|trust|md5)/\1scram-sha-256/" /var/lib/pgsql/data/pg_hba.conf
     sed -i "s/^#\?password_encryption = .*/password_encryption = 'scram-sha-256'/" /var/lib/pgsql/data/postgresql.conf
 
+    # Name the service that failed to start and where to look, instead of a bare systemctl error
     for SVC in valkey rabbitmq-server postgresql; do
-        systemctl enable --now "$SVC"
+        systemctl enable --now "$SVC" || { echo "Failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}" >&2; exit 1; }
     done
 fi
 

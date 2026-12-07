@@ -225,11 +225,19 @@ fi
 DOWNLOAD_URL_PREFIX="https://download.onlyoffice.com/docs/install-Debian"
 [ -n "${GIT_BRANCH}" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}/install-Debian"
 
+# Downloads a script into REMOTE_SCRIPT and exits on errors; the caller sources it, because a source inside a function makes its declare variables local
+fetch_remote_script() {
+    REMOTE_SCRIPT=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX%/install-Debian}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
+    [ -n "${REMOTE_SCRIPT}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
+    bash -n <<< "${REMOTE_SCRIPT}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
+}
+
 if [ "${UNINSTALL}" = "true" ]; then
     if [ "${LOCAL_SCRIPTS}" == "true" ]; then
         source install-Debian/uninstall.sh
     else
-        source <(curl ${DOWNLOAD_URL_PREFIX}/uninstall.sh)
+        fetch_remote_script install-Debian/uninstall.sh
+        source <(printf '%s\n' "${REMOTE_SCRIPT}")
     fi
     exit 0
 fi
@@ -254,12 +262,12 @@ declare -x LC_ALL="en_US.UTF-8"
 
 if [ "${LOCAL_SCRIPTS}" == "true" ]; then
     source install-Debian/tools.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/common/check-ports.sh" || exit 1
+    source "$(dirname -- "${BASH_SOURCE[0]}")/common/check-ports.sh"
 else
-    source <(curl ${DOWNLOAD_URL_PREFIX}/tools.sh)
-    PORT_CHECKS_SCRIPT=$(curl -fsSL --retry 3 "${DOWNLOAD_URL_PREFIX%/install-Debian}/common/check-ports.sh") || exit 1
-    bash -n <<< "$PORT_CHECKS_SCRIPT" || exit 1
-    source <(printf '%s\n' "$PORT_CHECKS_SCRIPT") || exit 1
+    fetch_remote_script install-Debian/tools.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
+    fetch_remote_script common/check-ports.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
 fi
 [ "$DOCUMENT_SERVER_INSTALLED" != true ] || [ "$UPDATE" = true ] || exit 0
 
@@ -267,6 +275,8 @@ if [ "${LOCAL_SCRIPTS}" == "true" ]; then
     source install-Debian/install-preq.sh
     source install-Debian/install-app.sh
 else
-    source <(curl ${DOWNLOAD_URL_PREFIX}/install-preq.sh)
-    source <(curl ${DOWNLOAD_URL_PREFIX}/install-app.sh)
+    fetch_remote_script install-Debian/install-preq.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
+    fetch_remote_script install-Debian/install-app.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
 fi
