@@ -115,6 +115,7 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && [ -e /etc/redis/redis.conf ]; then
     systemctl restart redis-server
 fi
 
+# Name the service that failed to start and where to look, instead of a bare systemctl error
 for SVC in ${_ee_pkgs}; do
-    systemctl enable --now "$SVC"
+    systemctl enable --now "$SVC" || { echo "Failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}" >&2; exit 1; }
 done

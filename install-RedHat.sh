@@ -51,6 +51,7 @@ res_rabbitmq_update () {
     RES_RABBITMQ_REMINDER="If you use the database only in the ONLYOFFICE configuration, then the update will be safe for you."
     RES_RABBITMQ_INSTALLATION="Select 'Y' to install the new version of RabbitMQ (recommended). Select 'N' to keep the current version of RabbitMQ."
     RES_CHOICE_RABBITMQ="Install a new version of RabbitMQ [Y/N]?"
+    RES_CHOICE="Please, enter Y or N"
 }
 
 require_value() {
@@ -235,18 +236,19 @@ fi
 DOWNLOAD_BASE_URL="https://download.onlyoffice.com/docs"
 [ -n "${GIT_BRANCH}" ] && DOWNLOAD_BASE_URL="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}"
 
-source_remote_script() {
-    local script_body
-    script_body=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_BASE_URL}/$1") || { echo "Error: failed to download $1" >&2; return 1; }
-    bash -n <<< "${script_body}" || { echo "Error: downloaded $1 is not a valid script" >&2; return 1; }
-    source <(printf '%s\n' "${script_body}")
+# Downloads a script into REMOTE_SCRIPT and exits on errors; the caller sources it, because a source inside a function makes its declare variables local
+fetch_remote_script() {
+    REMOTE_SCRIPT=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_BASE_URL}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
+    [ -n "${REMOTE_SCRIPT}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
+    bash -n <<< "${REMOTE_SCRIPT}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
 }
 
 if [ "${UNINSTALL}" = "true" ]; then
     if [ "${LOCAL_SCRIPTS}" == "true" ]; then
         source install-RedHat/uninstall.sh
     else
-        source_remote_script install-RedHat/uninstall.sh || exit 1
+        fetch_remote_script install-RedHat/uninstall.sh
+        source <(printf '%s\n' "${REMOTE_SCRIPT}")
     fi
     exit 0
 fi
@@ -267,21 +269,24 @@ END
 
 if [ "$LOCAL_SCRIPTS" == "true" ]; then
     source install-RedHat/tools.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/common/check-ports.sh" || exit 1
+    source "$(dirname -- "${BASH_SOURCE[0]}")/common/check-ports.sh"
 else
-    source_remote_script install-RedHat/tools.sh || exit 1
-    source_remote_script common/check-ports.sh || exit 1
+    fetch_remote_script install-RedHat/tools.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
+    fetch_remote_script common/check-ports.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
 fi
 [ "$DOCUMENT_SERVER_INSTALLED" != true ] || [ "$UPDATE" = true ] || exit 0
 
+# Not an && || list: set -e is off for everything sourced inside one
+PREQ_SCRIPT="install-RedHat/install-preq.sh"
+[ ! -f /etc/amazon-linux-release ] || PREQ_SCRIPT="install-RedHat/install-preq-amzn.sh"
 if [ "$LOCAL_SCRIPTS" == "true" ]; then
-    [ -f /etc/amazon-linux-release ] && source install-RedHat/install-preq-amzn.sh || source install-RedHat/install-preq.sh
+    source "${PREQ_SCRIPT}"
     source install-RedHat/install-app.sh
 else
-    if [ -f /etc/amazon-linux-release ]; then
-        source_remote_script install-RedHat/install-preq-amzn.sh || exit 1
-    else
-        source_remote_script install-RedHat/install-preq.sh || exit 1
-    fi
-    source_remote_script install-RedHat/install-app.sh || exit 1
+    fetch_remote_script "${PREQ_SCRIPT}"
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
+    fetch_remote_script install-RedHat/install-app.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
 fi

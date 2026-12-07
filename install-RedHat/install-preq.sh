@@ -151,7 +151,11 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         sed -i "s/^#\?password_encryption = .*/password_encryption = 'scram-sha-256'/" /var/lib/pgsql/data/postgresql.conf
     fi
 
+    # Name the service that failed to start and where to look, instead of a bare systemctl error
     for SVC in ${REDIS_PACKAGE} rabbitmq-server postgresql; do
-        systemctl enable --now "$SVC"
+        systemctl enable --now "$SVC" || { echo "Failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}" >&2; exit 1; }
     done
 fi
+
+# The packages above may have upgraded OpenSSL past the installed OpenSSH; repair it before anything else can fail
+repair_openssh_after_openssl_upgrade

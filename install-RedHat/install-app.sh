@@ -193,6 +193,8 @@ if [ -n "${DS_LICENSE_PATH:-}" ]; then
     echo "[OK] License installed at /var/www/${package_sysname}/Data/license.lic"
 fi
 
+repair_openssh_after_openssl_upgrade
+
 echo ""
 echo "$RES_INSTALL_SUCCESS"
 echo "$RES_QUESTIONS"

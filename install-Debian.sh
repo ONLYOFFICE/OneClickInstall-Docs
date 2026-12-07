@@ -241,18 +241,19 @@ fi
 DOWNLOAD_BASE_URL="https://download.onlyoffice.com/docs"
 [ -n "${GIT_BRANCH}" ] && DOWNLOAD_BASE_URL="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}"
 
-source_remote_script() {
-    local script_body
-    script_body=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_BASE_URL}/$1") || { echo "Error: failed to download $1" >&2; return 1; }
-    bash -n <<< "${script_body}" || { echo "Error: downloaded $1 is not a valid script" >&2; return 1; }
-    source <(printf '%s\n' "${script_body}")
+# Downloads a script into REMOTE_SCRIPT and exits on errors; the caller sources it, because a source inside a function makes its declare variables local
+fetch_remote_script() {
+    REMOTE_SCRIPT=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_BASE_URL}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
+    [ -n "${REMOTE_SCRIPT}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
+    bash -n <<< "${REMOTE_SCRIPT}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
 }
 
 if [ "${UNINSTALL}" = "true" ]; then
     if [ "${LOCAL_SCRIPTS}" == "true" ]; then
         source install-Debian/uninstall.sh
     else
-        source_remote_script install-Debian/uninstall.sh || exit 1
+        fetch_remote_script install-Debian/uninstall.sh
+        source <(printf '%s\n' "${REMOTE_SCRIPT}")
     fi
     exit 0
 fi
@@ -277,10 +278,12 @@ declare -x LC_ALL="en_US.UTF-8"
 
 if [ "${LOCAL_SCRIPTS}" == "true" ]; then
     source install-Debian/tools.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/common/check-ports.sh" || exit 1
+    source "$(dirname -- "${BASH_SOURCE[0]}")/common/check-ports.sh"
 else
-    source_remote_script install-Debian/tools.sh || exit 1
-    source_remote_script common/check-ports.sh || exit 1
+    fetch_remote_script install-Debian/tools.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
+    fetch_remote_script common/check-ports.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
 fi
 [ "$DOCUMENT_SERVER_INSTALLED" != true ] || [ "$UPDATE" = true ] || exit 0
 
@@ -288,6 +291,8 @@ if [ "${LOCAL_SCRIPTS}" == "true" ]; then
     source install-Debian/install-preq.sh
     source install-Debian/install-app.sh
 else
-    source_remote_script install-Debian/install-preq.sh || exit 1
-    source_remote_script install-Debian/install-app.sh || exit 1
+    fetch_remote_script install-Debian/install-preq.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
+    fetch_remote_script install-Debian/install-app.sh
+    source <(printf '%s\n' "${REMOTE_SCRIPT}")
 fi

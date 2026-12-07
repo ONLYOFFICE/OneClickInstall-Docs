@@ -89,8 +89,10 @@ read_rabbitmq_update () {
     read -r -p "$RES_CHOICE_RABBITMQ " CHOICE_INSTALLATION || [ -n "$CHOICE_INSTALLATION" ] || { echo; echo "Error: no answer on stdin to the RabbitMQ question" >&2; exit 1; }
     case "$CHOICE_INSTALLATION" in
         y|Y )
-            ${package_manager} -y remove rabbitmq-server erlang*
-            rm -rf /var/lib/rabbitmq/mnesia/*@localhost
+            # Stop the broker before wiping its data: a running node writes to mnesia on shutdown, and the node is named after the host, not localhost
+            systemctl stop rabbitmq-server || true
+            ${package_manager} -y remove rabbitmq-server 'erlang*'
+            rm -rf /var/lib/rabbitmq/mnesia
         ;;
 
         n|N )
@@ -98,10 +100,25 @@ read_rabbitmq_update () {
         ;;
 
         * )
-            echo $RES_CHOICE
+            echo "$RES_CHOICE"
             read_rabbitmq_update
         ;;
     esac
+}
+
+# A dependency can upgrade openssl-libs past the version the installed OpenSSH was built for; sshd then drops every new connection
+openssh_openssl_mismatch () {
+    rpm -q openssh >/dev/null 2>&1 && { /usr/sbin/sshd -t 2>&1; ssh -V 2>&1; } | grep -q "OpenSSL version mismatch"
+}
+
+# Upgrades OpenSSH to match; a failure only warns, since the installation itself has succeeded
+repair_openssh_after_openssl_upgrade () {
+    openssh_openssl_mismatch || return 0
+    echo "OpenSSH does not match the upgraded OpenSSL, upgrading OpenSSH"
+    ${package_manager} -y upgrade "openssh*" || true
+    if openssh_openssl_mismatch; then
+        echo "WARNING: OpenSSH still does not match OpenSSL, new SSH connections will fail until OpenSSH is upgraded"
+    fi
 }
 
 DIST=$(rpm -qa --queryformat '%{NAME}\n' | grep -E 'centos-release|redhat-release|fedora-release' | awk -F '-' '{print $1}' | head -n 1)
