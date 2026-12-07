@@ -380,9 +380,9 @@ jobs:
       if: matrix.guest == ''
       run: |
         sudo rm -rf /usr/local/lib/android || true
-        # The runner image ships web servers a fresh host does not have: the distro nginx would be swapped for nginx.org's and left stopped
-        sudo systemctl stop nginx apache2 2>/dev/null || true
-        sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y 'nginx*' 'apache2*' || true
+        # The runner's apache2 is removed; its distro nginx stays, so the install also covers a host that already has nginx
+        sudo systemctl stop apache2 2>/dev/null || true
+        sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y 'apache2*' || true
 
     - name: Checkout code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

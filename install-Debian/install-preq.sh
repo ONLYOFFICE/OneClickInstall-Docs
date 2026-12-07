@@ -102,8 +102,14 @@ fi
 #add nginx repo
 curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/nginx.gpg
 echo "deb [signed-by=/usr/share/keyrings/nginx.gpg] https://nginx.org/packages/$DIST/ $DISTRIB_CODENAME nginx" | tee /etc/apt/sources.list.d/nginx.list
-# skip if nginx is already installed - avoids swapping out nginx-extras
-dpkg -s nginx >/dev/null 2>&1 || dpkg -s nginx-extras >/dev/null 2>&1 && _nginx_pkg="" || _nginx_pkg="nginx"
+# Keep an installed nginx only if it satisfies the Docs package (nginx-extras, or nginx 1.22+): apt would swap an older one for nginx.org during the Docs install and leave it stopped
+_nginx_version=$(dpkg-query -W -f='${db:Status-Status} ${Version}' nginx 2>/dev/null | sed -n 's/^installed //p')
+if package_installed nginx-extras \
+    || { [ -n "$_nginx_version" ] && dpkg --compare-versions "$_nginx_version" ge 1.22; }; then
+    _nginx_pkg=""
+else
+    _nginx_pkg="nginx"
+fi
 
 [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && _ee_pkgs="redis-server postgresql rabbitmq-server" || _ee_pkgs=
 
