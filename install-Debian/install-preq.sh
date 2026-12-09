@@ -110,11 +110,49 @@ if package_installed nginx-extras \
 else
     _nginx_pkg="nginx"
 fi
+_nginx_conf_opts=()
+_nginx_conf_backup=""
+_nginx_default_new=""
+if [ -n "$_nginx_pkg" ] && [ -f /etc/nginx/nginx.conf ]; then
+    # nginx.org's nginx.conf has no sites-enabled include, so the swap would drop the sites already served: keep the old file
+    echo "Installing nginx.org nginx over the existing nginx${_nginx_version:+ ${_nginx_version}}; /etc/nginx/nginx.conf is kept, nginx.org's goes to nginx.conf.dpkg-dist"
+    _nginx_conf_opts=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+    rm -f /etc/nginx/nginx.conf.dpkg-dist
+    if [ ! -L /etc/nginx/nginx.conf ]; then
+        _nginx_conf_backup=/etc/nginx/nginx.conf.before-docs
+        cp -p /etc/nginx/nginx.conf "$_nginx_conf_backup"
+    fi
+    [ -e /etc/nginx/conf.d/default.conf ] || _nginx_default_new="true"
+fi
 
 [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && _ee_pkgs="redis-server postgresql rabbitmq-server" || _ee_pkgs=
 
 apt-get -y update --allow-releaseinfo-change -o DPkg::Lock::Timeout=60
-apt-get install -yq -o DPkg::Lock::Timeout=60 ${_nginx_pkg} ${_ee_pkgs}
+[ -z "$_nginx_pkg" ] || apt-get install -yq -o DPkg::Lock::Timeout=60 "${_nginx_conf_opts[@]}" "$_nginx_pkg"
+[ -z "$_ee_pkgs" ] || apt-get install -yq -o DPkg::Lock::Timeout=60 ${_ee_pkgs}
+
+if [ -n "$_nginx_conf_backup" ]; then
+    # --force-confold keeps an edited nginx.conf, but dpkg replaces an unedited one without asking
+    if ! cmp -s "$_nginx_conf_backup" /etc/nginx/nginx.conf; then
+        mv -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.dpkg-dist
+        cp -p "$_nginx_conf_backup" /etc/nginx/nginx.conf
+    fi
+    # The old file may load modules of the removed nginx: if nginx -t rejects it, nginx.org's file is used
+    if [ -f /etc/nginx/nginx.conf.dpkg-dist ] && ! nginx -t >/dev/null 2>&1; then
+        mv -f /etc/nginx/nginx.conf.dpkg-dist /etc/nginx/nginx.conf
+        echo "Warning: nginx -t fails with the old nginx.conf, so nginx.org's is used; the old one is kept in ${_nginx_conf_backup}" >&2
+    else
+        rm -f "$_nginx_conf_backup"
+    fi
+fi
+# The kept nginx.conf includes conf.d, where nginx.org's welcome site would take unmatched requests on port 80
+if [ "$_nginx_default_new" = "true" ] && [ -e /etc/nginx/conf.d/default.conf ]; then
+    mv -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled
+fi
+# An nginx started during the swap would still run nginx.org's files; install-app.sh reloads it only for port 80
+if [ "${#_nginx_conf_opts[@]}" -gt 0 ] && systemctl is-active --quiet nginx; then
+    systemctl reload nginx || echo "Warning: nginx reload failed, see: systemctl status nginx; journalctl -u nginx" >&2
+fi
 
 if [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && [ -e /etc/redis/redis.conf ]; then
     sed -E -i "s_^bind.*_bind 127.0.0.1_; /^save\s[0-9]+/d" /etc/redis/redis.conf
