@@ -76,6 +76,62 @@ check_hardware () {
     fi
 }
 
+# Sets NGINX_PKG and NGINX_INSTALL_OPTS: an installed nginx is kept only if it satisfies the Docs package (nginx-extras, or nginx 1.22+), as apt would swap an older one for nginx.org and leave it stopped
+prepare_nginx_install () {
+    local nginx_version
+    nginx_version=$(dpkg-query -W -f='${db:Status-Status} ${Version}' nginx 2>/dev/null | sed -n 's/^installed //p')
+    NGINX_PKG="nginx" NGINX_INSTALL_OPTS=() NGINX_CONF_BACKUP="" NGINX_DEFAULT_NEW=""
+    if package_installed nginx-extras \
+        || { [ -n "$nginx_version" ] && dpkg --compare-versions "$nginx_version" ge 1.22; }; then
+        NGINX_PKG=""
+        return 0
+    fi
+    [ -f /etc/nginx/nginx.conf ] || return 0
+
+    # nginx.org's nginx.conf has no sites-enabled include, so the swap would drop the sites already served: keep the old file
+    echo "Installing nginx.org nginx over the existing nginx${nginx_version:+ ${nginx_version}}; /etc/nginx/nginx.conf is kept, nginx.org's goes to nginx.conf.dpkg-dist"
+    NGINX_INSTALL_OPTS=(-o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+    rm -f /etc/nginx/nginx.conf.dpkg-dist /etc/nginx/nginx.conf.dpkg-new
+    if [ ! -L /etc/nginx/nginx.conf ]; then
+        NGINX_CONF_BACKUP=/etc/nginx/nginx.conf.before-docs
+        cp -p /etc/nginx/nginx.conf "$NGINX_CONF_BACKUP"
+    fi
+    [ -e /etc/nginx/conf.d/default.conf ] || NGINX_DEFAULT_NEW="true"
+}
+
+# After nginx.org nginx replaced an existing one: put the old nginx.conf back and make the running nginx use it
+finish_nginx_install () {
+    [ "${#NGINX_INSTALL_OPTS[@]}" -gt 0 ] || return 0
+    local old_conf
+    if [ -n "$NGINX_CONF_BACKUP" ]; then
+        old_conf=$NGINX_CONF_BACKUP
+        # --force-confold keeps an edited nginx.conf, but dpkg replaces an unedited one without asking
+        if ! cmp -s "$NGINX_CONF_BACKUP" /etc/nginx/nginx.conf; then
+            mv -f /etc/nginx/nginx.conf /etc/nginx/nginx.conf.dpkg-dist
+            cp -p "$NGINX_CONF_BACKUP" /etc/nginx/nginx.conf
+        fi
+    else
+        old_conf=$(readlink -f /etc/nginx/nginx.conf)
+        # dpkg keeps a symlinked nginx.conf as it is and leaves nginx.org's file next to it as .dpkg-new
+        [ ! -f /etc/nginx/nginx.conf.dpkg-new ] || mv -f /etc/nginx/nginx.conf.dpkg-new /etc/nginx/nginx.conf.dpkg-dist
+    fi
+    # The old file may load modules of the removed nginx: if nginx -t rejects it, nginx.org's file is used
+    if [ -f /etc/nginx/nginx.conf.dpkg-dist ] && ! nginx -t >/dev/null 2>&1; then
+        mv -f /etc/nginx/nginx.conf.dpkg-dist /etc/nginx/nginx.conf
+        echo "Warning: nginx -t fails with the old nginx.conf, so nginx.org's is used; the old one is kept in ${old_conf}" >&2
+    elif [ -n "$NGINX_CONF_BACKUP" ]; then
+        rm -f "$NGINX_CONF_BACKUP"
+    fi
+    # The kept nginx.conf includes conf.d, where nginx.org's welcome site would take unmatched requests on port 80
+    if [ "$NGINX_DEFAULT_NEW" = "true" ] && [ -e /etc/nginx/conf.d/default.conf ]; then
+        mv -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled
+    fi
+    # An nginx started during the swap would still run nginx.org's files; install-app.sh reloads it only for port 80
+    if systemctl is-active --quiet nginx; then
+        systemctl reload nginx || echo "Warning: nginx reload failed, see: systemctl status nginx; journalctl -u nginx" >&2
+    fi
+}
+
 if [ "$SKIP_HARDWARE_CHECK" != "true" ]; then
     check_hardware
 fi
