@@ -112,6 +112,8 @@ configure_selinux () {
     fi
 }
 
+[ "$INSTALLATION_TYPE" = "COMMUNITY" ] || repair_docs_db_login
+
 [ "$package_manager" = "dnf" ] && _nobest="--nobest"
 if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ]; then
     ds_pkg_installed_name=$(rpm -qa --qf '%{NAME}\n' | grep "${package_sysname}-documentserver")

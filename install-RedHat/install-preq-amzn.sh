@@ -52,6 +52,8 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
     # setup RabbitMQ repo
     curl -s https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh | os=el dist=9 bash
 
+    enable_rabbitmq_feature_flags
+
     # setup Erlang repo
     if [[ "$(uname -m)" =~ (arm|aarch) ]]; then
         ERLANG_LATEST_URL=$(curl -s https://api.github.com/repos/rabbitmq/erlang-rpm/releases | \
@@ -83,6 +85,8 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
     for SVC in valkey rabbitmq-server postgresql; do
         systemctl enable --now "$SVC" || { echo "Failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}" >&2; exit 1; }
     done
+    # A PostgreSQL that was already running applies the scram-sha-256 rules above only after a reload
+    systemctl reload postgresql || echo "Warning: could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql" >&2
 fi
 
 # The packages above may have upgraded OpenSSL past the installed OpenSSH; repair it before anything else can fail
