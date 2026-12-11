@@ -125,8 +125,9 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         ERLANG_MAJOR=$(repoquery --disablerepo='*' --enablerepo='rabbitmq_rabbitmq-server' --latest-limit=1 --requires rabbitmq-server | sed -n 's/^erlang >= \([0-9][0-9]*\)\..*/\1/p' | head -n1)
         [[ -n "${ERLANG_MAJOR}" ]] || { echo "Error: the Erlang version required by rabbitmq-server could not be determined" >&2; exit 1; }
         # The default page holds only 30 releases, too few to reach the last aarch64 build of an older Erlang major
-        ERLANG_LATEST_URL=$(curl -fsS --retry 3 --max-time 60 "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100" | jq -r --arg rev "$REV" --arg major "${ERLANG_MAJOR}" \
-            '.[] | .assets[]? | select(.name | test("^erlang-" + $major + "\\.[0-9.]+-1\\.el" + $rev + "\\.aarch64\\.rpm$")) | .browser_download_url' | head -n1)
+        ERLANG_RELEASES=$(curl -fsS --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100") || { echo "Error: the Erlang release list could not be downloaded from the GitHub API" >&2; exit 1; }
+        ERLANG_LATEST_URL=$(jq -r --arg rev "$REV" --arg major "${ERLANG_MAJOR}" \
+            '.[] | .assets[]? | select(.name | test("^erlang-" + $major + "\\.[0-9.]+-1\\.el" + $rev + "\\.aarch64\\.rpm$")) | .browser_download_url' <<< "${ERLANG_RELEASES}" | head -n1)
         # An empty or unexpected result must not reach dnf, which would install whatever it was given
         [[ "${ERLANG_LATEST_URL}" == https://github.com/rabbitmq/erlang-rpm/releases/download/* ]] || { echo "Error: no Erlang package for el${REV} aarch64 was found" >&2; exit 1; }
         ${package_manager} install -y "${ERLANG_LATEST_URL}"
