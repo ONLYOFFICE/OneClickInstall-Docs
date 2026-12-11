@@ -29,7 +29,7 @@ install-RedHat/       — RedHat-specific scripts
   uninstall.sh        — Uninstall
 tests/vagrant/        — Vagrant multi-OS test infrastructure
 tests/arm/            — ARM64 CI: Debian/CentOS Stream systemd-nspawn guests on arm64 runners
-tests/smoke/          — Selenium smoke tests: editors open/edit/save via the test example
+tests/smoke/          — run-smoke.sh: runs the Docs smoke test of Docker-DocumentServer (.github/scripts/smoke.py, pinned commit)
 ```
 
 ## Usage
@@ -62,12 +62,13 @@ TEST_CASE='--local-install' OS='base-ubuntu2404' vagrant up
 # Docker installation test
 sudo bash install.sh --skiphardwarecheck true
 
-# Browser smoke tests against any installed Docs (local Chrome, driver via Selenium Manager)
-pip install -r tests/smoke/requirements.txt
-SERVER_URL=http://<host> CHECK_ADMINPANEL=true python3 -m pytest tests/smoke/test_docs_smoke.py -v -s
+# Smoke test against installed Docs (API, conversions, editors in Chrome, restart); Docker:
+DS_CONTAINER=<container> SMOKE_FILES_HOST=<container gateway> INSTALLATION_TYPE=enterprise bash tests/smoke/run-smoke.sh
+# DEB/RPM on this machine:
+DS_SERVICES=systemd SMOKE_FILES_HOST=127.0.0.1 INSTALLATION_TYPE=enterprise bash tests/smoke/run-smoke.sh
 ```
 
-Smoke test env vars: `SERVER_URL` (default `http://localhost`), `INSTALLATION_TYPE` (native edition; EE/DE require AdminPanel by default), `CHECK_ADMINPANEL` (true|false overrides that default), `EXPECTED_VERSION`, `SELENIUM_REMOTE_URL`, `CHROME_BIN`/`CHROMEDRIVER_PATH`. Docker allows a missing panel (404); native checks use package metadata for Community. On Windows set `PYTHONUTF8=1`.
+Smoke test: `tests/smoke/run-smoke.sh` downloads `smoke.py` from Docker-DocumentServer at the commit in `SMOKE_REF`, installs poppler-utils and selenium, starts a `selenium/standalone-chromium` container when there is no Chrome (arm64), and turns on `allowPrivateIPAddress` in Docs' `local.json` (Docs downloads the test files from the machine running the test). Env: `DS_URL` (default `http://localhost`), `DS_SERVICES` (`supervisor` for Docker, `systemd` for packages), `DS_CONTAINER`, `DS_EXEC` (command prefix that runs a shell script as root on the Docs host: `docker exec`, `tests/vagrant/vm-exec.sh`, `tests/arm/package-install.sh exec`, default `sudo sh -c`), `SMOKE_FILES_HOST` (this machine as Docs sees it: Docker gateway, `10.0.2.2` from a Vagrant VM, `127.0.0.1` on the runner), `INSTALLATION_TYPE` (EE/DE require the admin panel), `EXPECTED_VERSION`, `SELENIUM_REMOTE_URL`. Bump `SMOKE_REF` to take changes of `smoke.py`.
 
 CI coverage: docker workflow tests a community+enterprise matrix (`4testing-*` images on branches, stable on `master`) and waits for real readiness — container healthy, then the entrypoint's final log-tail process (fonts/static/plugins generation finished). Vagrant jobs reach the VM through forwarded `localhost:8080`; nginx inside the VM also listens on 8080 so server-side URLs built from the Host header resolve. ARM64 (`arm64-install` job in `ci-docs-test.yml`, keys `*-arm` in `OS_MAP` with distr `arm` and the runner label): Ubuntu 22.04/24.04/26.04 install on the arm64 runner itself, Debian 12/13 and CentOS Stream 9/10 in a systemd-nspawn guest booted by `tests/arm/package-install.sh` (debootstrap / exported `quay.io/centos/centos` rootfs, host network, guest processes visible from the runner). `package_url` runs skip ARM (the package is x86_64).
 

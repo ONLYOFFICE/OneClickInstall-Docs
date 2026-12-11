@@ -323,8 +323,19 @@ jobs:
 
       - name: Smoke test
         if: steps.boot.outcome == 'success'
-        timeout-minutes: 10
+        timeout-minutes: 20
+        env:
+          SMOKE_ARTIFACTS: ${{ runner.temp }}/smoke-artifacts
         run: bash smoke-test.sh
+
+      - name: Upload smoke screenshots
+        if: failure() && steps.boot.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-${{ matrix.name }}
+          path: ${{ runner.temp }}/smoke-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Uninstall
         if: steps.boot.outcome == 'success'
@@ -427,22 +438,22 @@ jobs:
         sudo bash tests/vagrant/post-install.sh healthcheck "$INSTALLATION_TYPE"
 
     - name: Smoke test
-      timeout-minutes: 10
+      timeout-minutes: 20
+      env:
+        SMOKE_ARTIFACTS: ${{ runner.temp }}/smoke-artifacts
       run: |
-        # Health check starts example; wait for background fonts/static generation (guest processes are visible from the runner).
-        timeout 5m bash -c 'while pgrep -f "documentserver-(generate-allfonts|static-gzip)" >/dev/null; do sleep 5; done'
+        # The guest shares the runner's network, so Docs fetches the test files from 127.0.0.1 in both cases
+        if [[ -n "$GUEST_DISTRO" ]]; then export DS_EXEC="bash $PWD/tests/arm/package-install.sh exec"; fi
+        DS_SERVICES=systemd SMOKE_FILES_HOST=127.0.0.1 bash tests/smoke/run-smoke.sh
 
-        # arm64 runners have no Chrome/chromedriver builds — fall back to the selenium container there
-        if ! command -v google-chrome >/dev/null; then
-          docker pull -q selenium/standalone-chromium:latest
-          docker run -d --name selenium --network host --shm-size 2g selenium/standalone-chromium:latest
-          timeout 60 bash -c 'until curl -sf http://localhost:4444/status | grep -qE "\"ready\":\s*true"; do sleep 2; done' \
-            || { echo "::error::selenium container is not ready"; exit 1; }
-          export SELENIUM_REMOTE_URL=http://localhost:4444
-        fi
-
-        PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q --disable-pip-version-check -r tests/smoke/requirements.txt
-        python3 -m pytest tests/smoke/test_docs_smoke.py -v -s
+    - name: Upload smoke screenshots
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: smoke-${{ matrix.name }}
+        path: ${{ runner.temp }}/smoke-artifacts/
+        if-no-files-found: ignore
+        retention-days: 7
 
     # Before the uninstall, which removes the logs of a failed health check or smoke test
     - name: Collect logs

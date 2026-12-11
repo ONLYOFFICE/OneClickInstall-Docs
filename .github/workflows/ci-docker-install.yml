@@ -29,7 +29,7 @@ jobs:
   Install:
     name: "Install (${{ matrix.edition }}) [${{ matrix.arch }}]"
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -100,26 +100,28 @@ jobs:
           timeout 5m bash -c 'until docker exec "$1" pgrep -f "tail -F" >/dev/null; do sleep 5; done' -- "$container" \
             || { echo "::error::Timed out waiting for container initialization"; exit 1; }
 
-          docker exec "$container" supervisorctl start ds:example \
-            || { docker exec "$container" sh -lc 'supervisorctl status ds:example; tail -100 /var/log/onlyoffice/documentserver-example/out.log'; echo "::error::ds:example failed to start"; exit 1; }
-
       - name: Print logs for crashed container
         if: failure()
         run: docker logs "$container" | sed "s/^/\t/"
 
       - name: Smoke test
-        timeout-minutes: 15
+        timeout-minutes: 20
+        env:
+          INSTALLATION_TYPE: ${{ matrix.edition }}
         run: |
-          # arm64 runners have no Chrome/chromedriver builds — fall back to the selenium container there
-          if ! command -v google-chrome >/dev/null; then
-            docker pull -q selenium/standalone-chromium:latest
-            docker run -d --name selenium --network host --shm-size 2g selenium/standalone-chromium:latest
-            timeout 60 bash -c 'until curl -sf http://localhost:4444/status | grep -qE "\"ready\":\s*true"; do sleep 2; done' \
-              || { echo "::error::selenium container is not ready"; exit 1; }
-            export SELENIUM_REMOTE_URL=http://localhost:4444
-          fi
+          # The container reaches this runner, where the test files are served, through its network gateway
+          export SMOKE_FILES_HOST
+          SMOKE_FILES_HOST=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$container")
+          DS_CONTAINER="$container" SMOKE_ARTIFACTS="$RUNNER_TEMP/smoke-artifacts" bash tests/smoke/run-smoke.sh
 
-          PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q --disable-pip-version-check -r tests/smoke/requirements.txt && python3 -m pytest tests/smoke/test_docs_smoke.py -v -s
+      - name: Upload smoke screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-docker-${{ matrix.edition }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/smoke-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
   macOS-script-check:
     name: "Install (macOS script check)"

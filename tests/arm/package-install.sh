@@ -130,6 +130,10 @@ case "${1:-}" in
     healthcheck|uninstall)
         run_in_guest /bin/bash "$INSTALL_DIR/tests/vagrant/post-install.sh" "$1" "${@:2}"
         ;;
+    exec)
+        # A shell script as root in the guest: DS_EXEC of the smoke test
+        run_in_guest /bin/sh -c "$2"
+        ;;
     logs)
         run_in_guest /bin/bash "$INSTALL_DIR/tests/vagrant/post-install.sh" logs || true
         sudo journalctl -u "$MACHINE" --no-pager || true
@@ -139,7 +143,7 @@ case "${1:-}" in
         if [[ "$GUEST_DISTRO" == centos ]]; then docker rm -f "${MACHINE}-rootfs" 2>/dev/null || true; fi
         ;;
     *)
-        echo "Usage: $0 {boot|license|install|healthcheck|uninstall|logs|cleanup} [arguments]" >&2
+        echo "Usage: $0 {boot|license|install|healthcheck|uninstall|exec|logs|cleanup} [arguments]" >&2
         exit 1
         ;;
 esac
