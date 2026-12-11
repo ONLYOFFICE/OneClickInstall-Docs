@@ -59,9 +59,12 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         ERLANG_MAJOR=$(dnf repoquery --disablerepo='*' --enablerepo='rabbitmq_rabbitmq-server' --latest-limit=1 --requires rabbitmq-server | sed -n 's/^erlang >= \([0-9][0-9]*\)\..*/\1/p' | head -n1)
         [[ -n "${ERLANG_MAJOR}" ]] || { echo "Error: the Erlang version required by rabbitmq-server could not be determined" >&2; exit 1; }
         # The default page holds only 30 releases, too few to reach the last aarch64 build of an older Erlang major
-        ERLANG_RELEASES=$(curl -fsS --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100") || { echo "Error: the Erlang release list could not be downloaded from the GitHub API" >&2; exit 1; }
+        # The release list is several MB: keep it in a file so that an xtrace log does not print it
+        ERLANG_RELEASES_FILE=$(mktemp) || { echo "Error: a temporary file for the Erlang release list could not be created" >&2; exit 1; }
+        curl -fsS --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100" -o "${ERLANG_RELEASES_FILE}" || { rm -f "${ERLANG_RELEASES_FILE}"; echo "Error: the Erlang release list could not be downloaded from the GitHub API" >&2; exit 1; }
         ERLANG_LATEST_URL=$(jq -r --arg major "${ERLANG_MAJOR}" \
-            '.[] | .assets[]? | select(.name | test("^erlang-" + $major + "\\.[0-9.]+-1\\.el9\\.aarch64\\.rpm$")) | .browser_download_url' <<< "${ERLANG_RELEASES}" | head -n1)
+            '.[] | .assets[]? | select(.name | test("^erlang-" + $major + "\\.[0-9.]+-1\\.el9\\.aarch64\\.rpm$")) | .browser_download_url' "${ERLANG_RELEASES_FILE}" | head -n1)
+        rm -f "${ERLANG_RELEASES_FILE}"
         # An empty or unexpected result must not reach dnf, which would install whatever it was given
         [[ "${ERLANG_LATEST_URL}" == https://github.com/rabbitmq/erlang-rpm/releases/download/* ]] || { echo "Error: no Erlang package for el9 aarch64 was found" >&2; exit 1; }
         dnf install -y "${ERLANG_LATEST_URL}"
