@@ -29,6 +29,9 @@ on:
   schedule:
     - cron: '0 21 * * 0'
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
   cancel-in-progress: true
@@ -58,12 +61,12 @@ jobs:
               "ubuntu2404": ["Ubuntu 24.04",    "onlyoffice", "docs-ubuntu2404"],
               "ubuntu2604": ["Ubuntu 26.04",    "onlyoffice", "docs-ubuntu2604"]
             }
+          DISTROS_INPUT: ${{ github.event.inputs.distros }}
         run: |
           declare -A os_set
 
           # Handle individual distro selection (only when no override flags set)
           if [[ "${{ github.event.inputs.deb_build }}" != "true" && "${{ github.event.inputs.rpm_build }}" != "true" ]]; then
-            DISTROS_INPUT="${{ github.event.inputs.distros }}"
             [[ -z "$DISTROS_INPUT" ]] && DISTROS_INPUT="$OS_ORDER"
             for os in ${DISTROS_INPUT//,/ }; do
               os_trimmed="$(echo "$os" | xargs)"
@@ -108,6 +111,7 @@ jobs:
     env:
       VER: ${{ needs.prepare.outputs.version }}
       LICENSE_ENTERPRISE: ${{ secrets.LICENSE_ENTERPRISE }}
+      INSTALLATION_TYPE: enterprise
     strategy:
       fail-fast: false
       matrix: ${{fromJSON(needs.prepare.outputs.matrix)}}
@@ -120,27 +124,26 @@ jobs:
           sudo rm -rf /usr/local/lib/android || true
 
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Get update and install vagrant
         working-directory: ${{ github.workspace }}
         run: |
           set -eux
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.gpg
+          # virtualbox.org and hashicorp.com answer 504 or stall now and then: retry instead of failing the job
+          fetch() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --speed-limit 10240 --speed-time 60 "$@"; }
+          fetch --max-time 120 https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.gpg
           sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg /tmp/hashicorp.gpg
           sudo echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
-          sudo apt update -y
-          sudo apt-get install -y vagrant aria2
-          # Temporary install VBox 7.1.12 via curl (.deb) to avoid SSH/NAT issues in 7.1.14
-          VBOX_DEB=$(curl -fsSL https://download.virtualbox.org/virtualbox/7.1.12/MD5SUMS | grep -oE 'virtualbox-7\.1_7\.1\.12-[0-9]+~Ubuntu~jammy_amd64\.deb' | head -n1)
-          [ -n "$VBOX_DEB" ] || { echo "ERROR: could not detect VBox .deb filename"; exit 1; }
-          curl -fsSL "https://download.virtualbox.org/virtualbox/7.1.12/${VBOX_DEB}" -o /tmp/vbox.deb
-          sudo apt-get install -y /tmp/vbox.deb
+          sudo apt-get -o Acquire::Retries=5 update -y
+          sudo apt-get -o Acquire::Retries=5 install -y vagrant aria2
+          # The newest VirtualBox from Oracle's repository that this Vagrant supports
+          bash .github/scripts/install-virtualbox.sh
 
       - name: "Boot VM for ${{matrix.name}}"
         id: boot
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 55
         env:
           DISTR: ${{ matrix.distr }}
           OS: ${{ matrix.os }}
@@ -158,7 +161,7 @@ jobs:
 
           # Prefetch the box with multi-connection aria2 — vagrant's own downloader is single-stream (falls back to it below if aria2 fails, e.g. a CDN rate-limit near completion on large boxes)
           box_name="${DISTR}/${OS}"
-          box_url=$(curl -fsSL "https://vagrantcloud.com/api/v2/vagrant/${box_name}" \
+          box_url=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 60 "https://vagrantcloud.com/api/v2/vagrant/${box_name}" \
             | jq -r '[.versions[0].providers[] | select(.name == "virtualbox" and (.architecture // "amd64") == "amd64")][0].url // empty' || true)
           if [ -n "$box_url" ]; then
             aria2_opts=(-x16 -s16 -k4M --max-tries=5 --retry-wait=3 --file-allocation=none --console-log-level=warn --summary-interval=30 -d /tmp -o vagrant.box)
@@ -175,14 +178,20 @@ jobs:
             echo "--- host diagnostics ---"
             VBoxManage list hostinfo || true
             dmesg 2>/dev/null | tail -50 || true
+            # power off first: the VBoxHeadless command line carries the VM name vagrant_*, so pkill below would kill it uncleanly
+            for vm_id in $(timeout 60 VBoxManage list runningvms 2>/dev/null | awk -F'"' '$2 ~ /^vagrant_/ {print $2}'); do
+              timeout 60 VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
+            done
             pkill -TERM -f '[v]agrant|[r]uby.*vagrant' || true
             sleep 5
             pkill -KILL -f '[v]agrant|[r]uby.*vagrant' || true
-            # a hung/timed-out VM can survive the killed vagrant/ruby wrapper and keep the forwarded port bound
-            for vm_id in $(VBoxManage list runningvms 2>/dev/null | awk -F'"' '{print $2}'); do
-              VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
-            done
-            vagrant destroy --force || true
+            timeout --kill-after=30s 120 vagrant destroy --force || {
+              # a destroy cut short leaves the VM registered and .vagrant pointing at it, so the retry would reuse it
+              for vm_id in $(timeout 60 VBoxManage list vms 2>/dev/null | awk -F'"' '$2 ~ /^vagrant_/ {print $2}'); do
+                timeout 60 VBoxManage unregistervm "$vm_id" --delete 2>/dev/null || true
+              done
+              rm -rf .vagrant || true
+            }
             timeout --kill-after=60s 20m vagrant up --no-provision --provider=virtualbox
           }
 
@@ -217,15 +226,26 @@ jobs:
         timeout-minutes: 10
         run: |
           if vagrant status | grep -q "running"; then
-            vagrant ssh -c "sudo bash /home/vagrant/tests/vagrant/post-install.sh healthcheck"
+            vagrant ssh -c "sudo bash /home/vagrant/tests/vagrant/post-install.sh healthcheck '$INSTALLATION_TYPE'"
           else
             echo "VM is not running, skipping health check"
           fi
 
       - name: Smoke test
         if: steps.boot.outcome == 'success'
-        timeout-minutes: 10
+        timeout-minutes: 20
+        env:
+          SMOKE_ARTIFACTS: ${{ runner.temp }}/smoke-artifacts
         run: EXPECTED_VERSION="${VER}" bash smoke-test.sh
+
+      - name: Upload smoke screenshots
+        if: failure() && steps.boot.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-${{ matrix.name }}
+          path: ${{ runner.temp }}/smoke-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: "Uninstall on ${{matrix.name}}"
         if: steps.boot.outcome == 'success'

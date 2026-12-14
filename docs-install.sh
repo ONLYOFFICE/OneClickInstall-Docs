@@ -35,63 +35,99 @@
  # SPDX-License-Identifier: AGPL-3.0-only
  #
 
-PARAMETERS="-it COMMUNITY $PARAMETERS"
+# PARAMETERS from the environment is split into words on purpose and parsed like the arguments, so its secrets are moved to the environment too
+read -r -a ENV_PARAMS <<< "$PARAMETERS"
+PARAMS=(-it COMMUNITY)
 DOCKER=""
 LOCAL_SCRIPTS="false"
 HELP="false"
+ENABLE_LOGGING="true"
 
-while [ "$1" != "" ]; do
-    case $1 in
-        -ls | --localscripts )
-            if [ "$2" == "true" ] || [ "$2" == "false" ]; then
-                PARAMETERS="$PARAMETERS ${1}"
-                LOCAL_SCRIPTS=$2
-                shift
-            fi
-        ;;
+parse_arguments () {
+    while [ "$1" != "" ]; do
+        case $1 in
+            -log | --logging )
+                if [ "$2" == "true" ] || [ "$2" == "false" ]; then
+                    ENABLE_LOGGING=$2
+                    shift 2
+                    continue
+                fi
+            ;;
 
-        -uni | --uninstall )
-            if [ "$2" == "true" ] || [ "$2" == "false" ]; then
-                PARAMETERS="$PARAMETERS ${1}"
-                UNINSTALL=$2
-                shift
-            fi
-        ;;
+            -ls | --localscripts )
+                if [ "$2" == "true" ] || [ "$2" == "false" ]; then
+                    PARAMS+=("$1")
+                    LOCAL_SCRIPTS=$2
+                    shift
+                fi
+            ;;
 
-        -gb | --gitbranch )
-            if [ "$2" != "" ]; then
-                export GIT_BRANCH=$2
+            -uni | --uninstall )
+                if [ "$2" == "true" ] || [ "$2" == "false" ]; then
+                    PARAMS+=("$1")
+                    UNINSTALL=$2
+                    shift
+                fi
+            ;;
+
+            -gb | --gitbranch )
+                if [ "$2" != "" ]; then
+                    export GIT_BRANCH=$2
+                    shift 2
+                    continue
+                fi
+            ;;
+
+            --packagepath )
+                [ -n "$2" ] || { echo "Error: --packagepath requires a file path" >&2; exit 1; }
+                export DS_PACKAGE_PATH="$2"
+                DOCKER="false"
                 shift 2
                 continue
-            fi
-        ;;
+            ;;
 
-        --packagepath )
-            [ -n "$2" ] || { echo "Error: --packagepath requires a file path" >&2; exit 1; }
-            export DS_PACKAGE_PATH="$2"
-            DOCKER="false"
-            shift 2
-            continue
-        ;;
+            --licensepath )
+                [ -n "$2" ] || { echo "Error: --licensepath requires a file path" >&2; exit 1; }
+                export DS_LICENSE_PATH="$2"
+                shift 2
+                continue
+            ;;
 
-        --licensepath )
-            [ -n "$2" ] || { echo "Error: --licensepath requires a file path" >&2; exit 1; }
-            export DS_LICENSE_PATH="$2"
-            shift 2
-            continue
-        ;;
+            # Secrets reach the installer through the environment, so they are not in its command line
+            -p | --password )
+                if [ -n "$2" ]; then
+                    export OCI_REGISTRY_PASSWORD="$2"
+                    shift 2
+                    continue
+                fi
+            ;;
 
-        "-?" | -h | --help )
-            HELP="true"
-            DOCKER="true"
-            PARAMETERS="$PARAMETERS -ht $(basename "$0")"
-        ;;
-    esac
-    PARAMETERS="$PARAMETERS ${1}"
-    shift
-done
+            -js | --jwtsecret )
+                if [ -n "$2" ]; then
+                    export OCI_JWT_SECRET="$2"
+                    shift 2
+                    continue
+                fi
+            ;;
+
+            "-?" | -h | --help )
+                HELP="true"
+                DOCKER="true"
+                PARAMS+=(-ht "$(basename "$0")")
+            ;;
+        esac
+        PARAMS+=("$1")
+        shift
+    done
+}
+
+# Parsed apart, so a flag without its value at the end of PARAMETERS cannot take the first argument as the value
+parse_arguments "${ENV_PARAMS[@]}"
+parse_arguments "$@"
 
 root_checking () {
+	# Docker Desktop runs per user, root is refused by the macOS block at the top
+	[[ "$OSTYPE" == darwin* ]] && return 0
 	[[ $EUID -eq 0 ]] || { echo "To perform this action you must be logged in with root rights"; exit 1; }
 }
 
@@ -114,7 +150,8 @@ read_installation_method() {
     echo "Select 'Y' to install ONLYOFFICE Docs using Docker (recommended)."
     echo "Select 'N' to install it using RPM/DEB packages."
     while true; do
-        read -p "Install with Docker [Y/N/C]? " choice
+        # A closed stdin would repeat the question forever
+        read -r -p "Install with Docker [Y/N/C]? " choice || [ -n "$choice" ] || { echo; echo "Error: no answer on stdin, run in a terminal or pipe the answer (echo N | bash docs-install.sh ...)" >&2; exit 1; }
         case "$choice" in
             [yY]) DOCKER="true"; break ;;
             [nN]) DOCKER="false"; break ;;
@@ -132,13 +169,16 @@ if [ "$UNINSTALL" = "true" ] && is_command_exists docker && docker ps -a --forma
     DOCKER="true"
 fi
 
+# Only the Docker installation is available on macOS
+[[ "$OSTYPE" == darwin* ]] && DOCKER="true"
+
 [ "$HELP" == "false" ] && [ "$UNINSTALL" != "true" ] && [ -z "$DOCKER" ] && read_installation_method
 
 if [ "$DOCKER" = "true" ]; then
     SCRIPT="install.sh"
 elif [ -f /etc/redhat-release ] || [ -f /etc/amazon-linux-release ]; then
     SCRIPT="install-RedHat.sh"
-elif [ -f /etc/debian_version ] || grep -qi "openkylin" /etc/os-release; then
+elif [ -f /etc/debian_version ] || grep -qsi "openkylin" /etc/os-release; then
     SCRIPT="install-Debian.sh"
 else
     echo "Not supported OS" >&2
@@ -147,7 +187,33 @@ fi
 
 DOWNLOAD_URL_PREFIX="https://download.onlyoffice.com/docs"
 [ -n "$GIT_BRANCH" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}"
-[ "$LOCAL_SCRIPTS" != "true" ] && curl -s -O "${DOWNLOAD_URL_PREFIX}/${SCRIPT}"
-bash ${SCRIPT} ${PARAMETERS} || EXIT_CODE=$?
+if [ "$LOCAL_SCRIPTS" != "true" ]; then
+    curl -fsSL --retry 3 -O "${DOWNLOAD_URL_PREFIX}/${SCRIPT}" || { echo "Error: failed to download ${SCRIPT}" >&2; exit 1; }
+fi
+
+# The log is optional: when the logging helpers cannot be loaded, the installation runs without it
+if [ "$ENABLE_LOGGING" = "true" ]; then
+    LOGGING_SCRIPT="common/logging.sh"
+    if [ "$LOCAL_SCRIPTS" = "true" ]; then
+        source "${LOGGING_SCRIPT}" || ENABLE_LOGGING="false"
+    else
+        # A temporary file instead of source <(...): bash 3.2 on macOS reads nothing from process substitution in source
+        LOGGING_SCRIPT_TMP=$(mktemp)
+        if curl -fsSL --retry 3 "${DOWNLOAD_URL_PREFIX}/${LOGGING_SCRIPT}" -o "${LOGGING_SCRIPT_TMP}" && bash -n "${LOGGING_SCRIPT_TMP}"; then
+            source "${LOGGING_SCRIPT_TMP}"
+        else
+            echo "Warning: failed to load ${LOGGING_SCRIPT}, the installation runs without a log" >&2
+            ENABLE_LOGGING="false"
+        fi
+        rm -f "${LOGGING_SCRIPT_TMP}"
+    fi
+fi
+
+if [ "$ENABLE_LOGGING" = "true" ]; then
+    run_with_log "${SCRIPT}" "${PARAMS[@]}"
+else
+    bash "${SCRIPT}" "${PARAMS[@]}" || EXIT_CODE=$?
+fi
 [ "${LOCAL_SCRIPTS}" != "true" ] && rm -f "${SCRIPT}"
+[ "$ENABLE_LOGGING" = "true" ] && finish_log
 exit ${EXIT_CODE:-0}

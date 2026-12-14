@@ -13,21 +13,23 @@ docs-install.sh       — Community Edition wrapper (detects OS, routes to insta
 install.sh            — Docker installation script
 install-Debian.sh     — Debian/Ubuntu package installer wrapper
 install-RedHat.sh     — RHEL/CentOS/Amazon package installer wrapper
+common/               — Shared helpers (sourced locally or downloaded like the other parts)
+  check-ports.sh      — DEB/RPM port and dependency checks
+  logging.sh          — Compacted OneClick*.log for docs-install.sh (bash 3.2 compatible)
 install-Debian/       — Debian-specific scripts
   install-preq.sh     — Prerequisites
   install-app.sh      — App installation (APT)
-  check-ports.sh      — Port checks
   tools.sh            — Utility functions
   uninstall.sh        — Uninstall
 install-RedHat/       — RedHat-specific scripts
   install-preq.sh     — Prerequisites (standard)
   install-preq-amzn.sh — Prerequisites (Amazon Linux)
   install-app.sh      — App installation (YUM/DNF)
-  check-ports.sh      — Port checks
   tools.sh            — Utility functions
   uninstall.sh        — Uninstall
 tests/vagrant/        — Vagrant multi-OS test infrastructure
-tests/smoke/          — Selenium smoke tests: editors open/edit/save via the test example
+tests/arm/            — ARM64 CI: Debian/CentOS Stream systemd-nspawn guests on arm64 runners
+tests/smoke/          — run-smoke.sh: runs the Docs smoke test of Docker-DocumentServer (.github/scripts/smoke.py, pinned commit)
 ```
 
 ## Usage
@@ -47,6 +49,7 @@ sudo bash docs-install.sh
 --skiphardwarecheck   true|false
 --update              true|false
 --uninstall           true|false
+--logging             true|false   (default: true; keep a compacted OneClick*.log after a failed run)
 ```
 
 ## Testing
@@ -59,23 +62,24 @@ TEST_CASE='--local-install' OS='base-ubuntu2404' vagrant up
 # Docker installation test
 sudo bash install.sh --skiphardwarecheck true
 
-# Browser smoke tests against any installed Docs (local Chrome, driver via Selenium Manager)
-pip install -r tests/smoke/requirements.txt
-SERVER_URL=http://<host> CHECK_ADMINPANEL=true python3 -m pytest tests/smoke/test_docs_smoke.py -v -s
+# Smoke test against installed Docs (API, conversions, editors in Chrome, restart); Docker:
+DS_CONTAINER=<container> SMOKE_FILES_HOST=<container gateway> INSTALLATION_TYPE=enterprise bash tests/smoke/run-smoke.sh
+# DEB/RPM on this machine:
+DS_SERVICES=systemd SMOKE_FILES_HOST=127.0.0.1 INSTALLATION_TYPE=enterprise bash tests/smoke/run-smoke.sh
 ```
 
-Smoke test env vars: `SERVER_URL` (default `http://localhost`), `CHECK_ADMINPANEL=true` (strict: DEB/RPM always ship the admin panel, 404 fails), `EXPECTED_VERSION` (assert version after update), `SELENIUM_REMOTE_URL` (remote WebDriver, e.g. selenium container on ARM), `CHROME_BIN`/`CHROMEDRIVER_PATH` (explicit browser paths). On Windows also set `PYTHONUTF8=1`.
+Smoke test: `tests/smoke/run-smoke.sh` downloads `smoke.py` from Docker-DocumentServer at the commit in `SMOKE_REF`, installs poppler-utils and selenium, starts a `selenium/standalone-chromium` container when there is no Chrome (arm64), and turns on `allowPrivateIPAddress` in Docs' `local.json` (Docs downloads the test files from the machine running the test). Env: `DS_URL` (default `http://localhost`), `DS_SERVICES` (`supervisor` for Docker, `systemd` for packages), `DS_CONTAINER`, `DS_EXEC` (command prefix that runs a shell script as root on the Docs host: `docker exec`, `tests/vagrant/vm-exec.sh`, `tests/arm/package-install.sh exec`, default `sudo sh -c`), `SMOKE_FILES_HOST` (this machine as Docs sees it: Docker gateway, `10.0.2.2` from a Vagrant VM, `127.0.0.1` on the runner), `INSTALLATION_TYPE` (EE/DE require the admin panel), `EXPECTED_VERSION`, `SELENIUM_REMOTE_URL`. Bump `SMOKE_REF` to take changes of `smoke.py`.
 
-CI coverage: docker workflow tests a community+enterprise matrix (`4testing-*` images on branches, stable on `master`) and waits for real readiness — container healthy, then the entrypoint's final log-tail process (fonts/static/plugins generation finished). Vagrant jobs reach the VM through forwarded `localhost:8080`; nginx inside the VM also listens on 8080 so server-side URLs built from the Host header resolve.
+CI coverage: docker workflow tests a community+enterprise matrix (`4testing-*` images on branches, stable on `master`) and waits for real readiness — container healthy, then the entrypoint's final log-tail process (fonts/static/plugins generation finished). Vagrant jobs reach the VM through forwarded `localhost:8080`; nginx inside the VM also listens on 8080 so server-side URLs built from the Host header resolve. ARM64 (`arm64-install` job in `ci-docs-test.yml`, keys `*-arm` in `OS_MAP` with distr `arm` and the runner label): Ubuntu 22.04/24.04/26.04 install on the arm64 runner itself, Debian 12/13 and CentOS Stream 9/10 in a systemd-nspawn guest booted by `tests/arm/package-install.sh` (debootstrap / exported `quay.io/centos/centos` rootfs, host network, guest processes visible from the runner). `package_url` runs skip ARM (the package is x86_64).
 
-Supported OS: RHEL 8/9, CentOS 8-10 Stream, Amazon Linux 2023, Debian 11-13, Ubuntu 20.04/22.04/24.04/26.04, ARM64
+Supported OS: RHEL 8/9, CentOS 8-10 Stream, Amazon Linux 2023, Debian 11-13, Ubuntu 20.04/22.04/24.04/26.04, ARM64. macOS (Docker Desktop, Docker install only): the scripts run without sudo and re-exec under Homebrew bash with GNU tools (block at the top of `install.sh`; the `docs-install.sh` wrapper stays bash 3.2 compatible). CI: the `macOS-script-check` job in `ci-docker-install.yml` runs `.github/scripts/macos-check/check.sh` on `macos-26` against a fake docker (no VM, no containers). There is no real macOS install in CI: Apple Silicon runners cannot start a Docker VM and the VM on the Intel ones is very slow.
 
 ## Key Patterns
 
 - `docs-install.sh` detects OS and routes to Docker or package installer
-- `install.sh` handles full Docker lifecycle: pull, configure, run
+- `install.sh` handles full Docker lifecycle: pull, configure, run; `--update true` always re-pulls the tag and recreates the container when the image ID changed, so images republished under the same tag are picked up
 - `install-Debian/` and `install-RedHat/` mirror each other in structure
-- Hardware checks: 2 CPU cores, 4GB RAM, 40GB disk minimum
+- Hardware checks (code): 2 CPU cores, 10 GB disk, 4 GB RAM in Docker mode (2 GB in package mode); README documents 40 GB disk and 4 GB swap, which the scripts do not check
 - Three editions: Community, Enterprise, Developer
 - JWT auto-generation if secret not provided
 - Let's Encrypt integration for HTTPS

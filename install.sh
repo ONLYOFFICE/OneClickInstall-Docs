@@ -35,12 +35,57 @@
  # SPDX-License-Identifier: AGPL-3.0-only
  #
 
+# The usage text only needs echo, so --help must not install anything on macOS
+MACOS_BOOTSTRAP="true"
+for ARG in "$@"; do
+    case "$ARG" in
+        -h | --help | -\? ) MACOS_BOOTSTRAP="false" ;;
+    esac
+done
+
+# macOS: refuse sudo, get bash 4+ and GNU tools from Homebrew, re-run under Homebrew bash (keep this block bash 3.2 compatible)
+if [[ "$OSTYPE" == darwin* && "$MACOS_BOOTSTRAP" == "true" ]]; then
+    [ "$EUID" -eq 0 ] && { echo "On macOS, run this script without sudo" >&2; exit 1; }
+    BREW_BIN=$(PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" command -v brew)
+    if [ -z "$BREW_BIN" ]; then
+        echo "Homebrew is required on macOS, see https://brew.sh" >&2
+        # Rosetta also reports x86_64, so the hardware is asked about Apple Silicon
+        if [ "$(uname -m)" = "x86_64" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ]; then
+            echo "On Intel Macs the Homebrew installer refuses to run, because Homebrew no longer supports Intel: install it manually" >&2
+        fi
+        exit 1
+    fi
+    BREW_PREFIX=$("$BREW_BIN" --prefix)
+    [ -n "$BREW_PREFIX" ] || { echo "Could not resolve the Homebrew prefix" >&2; exit 1; }
+    MISSING_FORMULAE=()
+    for FORMULA in bash coreutils findutils gnu-sed grep gnu-tar jq; do
+        [ -d "$BREW_PREFIX/opt/$FORMULA" ] || MISSING_FORMULAE+=("$FORMULA")
+    done
+    [ ${#MISSING_FORMULAE[@]} -eq 0 ] || "$BREW_BIN" install "${MISSING_FORMULAE[@]}" || exit 1
+    # Each directory is checked on its own: the user may already have some of them in PATH
+    GNU_PATHS=""
+    for FORMULA in coreutils findutils gnu-sed grep gnu-tar; do
+        case ":$PATH:" in
+            *":$BREW_PREFIX/opt/$FORMULA/libexec/gnubin:"*) ;;
+            *) GNU_PATHS="$GNU_PATHS$BREW_PREFIX/opt/$FORMULA/libexec/gnubin:" ;;
+        esac
+    done
+    case "$PATH" in
+        "$BREW_PREFIX/bin:"*) ;;
+        *) GNU_PATHS="$GNU_PATHS$BREW_PREFIX/bin:" ;;
+    esac
+    export PATH="$GNU_PATHS$PATH"
+    [ "${BASH_VERSINFO[0]}" -ge 4 ] || exec "$BREW_PREFIX/bin/bash" "$0" "$@"
+fi
+
 DISK_REQUIREMENTS=10240
 MEMORY_REQUIREMENTS=4096
 CORE_REQUIREMENTS=2
 
 PRODUCT="onlyoffice"
 BASE_DIR="/app/$PRODUCT"
+# The root volume is read-only on macOS and Docker Desktop shares /Users by default
+[[ "$OSTYPE" == darwin* ]] && BASE_DIR="$HOME/$PRODUCT"
 NETWORK="$PRODUCT"
 
 DOCUMENT_CONTAINER_NAME="onlyoffice-document-server"
@@ -54,7 +99,14 @@ KERNEL=""
 UPDATE="false"
 
 USERNAME=""
-PASSWORD=""
+# docs-install.sh passes the secrets in the environment, a command line parameter still wins; they stay out of the xtrace output
+XTRACE_STATE=""
+[[ $- == *x* ]] && XTRACE_STATE="on"
+set +x
+PASSWORD="${OCI_REGISTRY_PASSWORD:-}"
+JWT_SECRET="${OCI_JWT_SECRET:-}"
+if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+unset OCI_REGISTRY_PASSWORD OCI_JWT_SECRET XTRACE_STATE
 
 INSTALL_DOCUMENT_SERVER="true"
 
@@ -65,14 +117,27 @@ INSTALLATION_TYPE="ENTERPRISE"
 HELP_TARGET="install.sh"
 
 JWT_ENABLED=""
-JWT_SECRET=""
 
 SKIP_HARDWARE_CHECK="false"
 SKIP_VERSION_CHECK="false"
 
 DOCS_PORT=80;
 
+require_value() {
+    [ -n "${2-}" ] && return 0
+    case "$1" in
+        --licensepath ) echo "Error: ${1} requires a file path" >&2 ;;
+        * ) echo "Error: Missing value for ${1}" >&2 ;;
+    esac
+    exit 1
+}
+
 while [ "$1" != "" ]; do
+    case $1 in
+        -h | "-?" | --help ) ;;
+        -* ) require_value "$1" "$2" ;;
+    esac
+
     case $1 in
 
         -di | --documentimage )
@@ -139,8 +204,7 @@ while [ "$1" != "" ]; do
         ;;
 
         --licensepath )
-            [ -n "$2" ] || { echo "Error: --licensepath requires a file path" >&2; exit 1; }
-            DS_LICENSE_PATH="$2"
+            DS_LICENSE_PATH=$2
             shift
         ;;
 
@@ -228,7 +292,7 @@ while [ "$1" != "" ]; do
             fi
         ;;
 
-        -? | -h | --help )
+        '-?' | -h | --help )
             echo
             echo "  Usage: bash $HELP_TARGET [PARAMETER] [[PARAMETER], ...]"
             echo
@@ -243,6 +307,8 @@ while [ "$1" != "" ]; do
             echo "--update                 <true|false>       Update existing components"
             echo "--uninstall              <true|false>       Uninstall ONLYOFFICE Docs"
             echo "--localscripts           <true|false>       Use local scripts"
+            # Only the entry script parses --logging, so install.sh run directly does not offer it
+            [ "${HELP_TARGET}" != "install.sh" ] && echo "--logging                <true|false>       Keep a compacted log if the installation fails (default: true)"
             echo
             echo "DOCUMENT SERVER OPTIONS:"
             echo "--documentimage          <name|path>        Document image name or .tar.gz file path"
@@ -328,7 +394,13 @@ validate_bool_or_pull --installdocs "$INSTALL_DOCUMENT_SERVER"
 
 [ -z "${DS_LICENSE_PATH:-}" ] || [ -f "$DS_LICENSE_PATH" ] || { echo "Error: license file not found: $DS_LICENSE_PATH" >&2; exit 1; }
 
+is_macos () {
+    [[ "$OSTYPE" == darwin* ]]
+}
+
 root_checking () {
+    # Docker Desktop runs per user, root is refused by the macOS block at the top
+    is_macos && return 0
     [[ ${EUID} -eq 0 ]] || { echo "To perform this action you must be logged in with root rights"; exit 1; }
 }
 
@@ -355,13 +427,42 @@ install_curl () {
     fi
 }
 
+# Installs epel-release only when its signature matches the EPEL key with the pinned fingerprint
+install_epel_release () {
+    local EPEL_DIR EPEL_KEY_FINGERPRINT
+    rpm -q epel-release >/dev/null 2>&1 && return 0
+    case "$REV" in
+        7) EPEL_KEY_FINGERPRINT="91E97D7C4A5E96F17F3E888F6A2FAEA2352C64E5" ;;
+        8) EPEL_KEY_FINGERPRINT="94E279EB8D8F25B21810ADF121EA45AB2F86D6A1" ;;
+        9) EPEL_KEY_FINGERPRINT="FF8AD1344597106ECE813B918A3872BF3228467C" ;;
+        10) EPEL_KEY_FINGERPRINT="7D8D15CBFC4E62688591FB2633D98517E37ED158" ;;
+        *) echo "Warning: no EPEL key is known for release ${REV}, EPEL is not added" >&2; return 1 ;;
+    esac
+    # Minimal EL10 images ship no gpg, which reads the key fingerprint below; check it again in case the package gives no gpg command
+    { command -v gpg >/dev/null 2>&1 || { yum -y install gnupg2 && command -v gpg >/dev/null 2>&1; }; } || { echo "Error: gpg is required to verify the EPEL key and could not be installed" >&2; return 1; }
+    EPEL_DIR=$(mktemp -d) || return 1
+    # A private GNUPGHOME keeps the key check from creating a keyring of root; the rpm of EL7 reports a verified signature as "pgp md5 OK"
+    if curl -fsSL --retry 3 "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-${REV}" -o "${EPEL_DIR}/RPM-GPG-KEY-EPEL" &&
+       [ "$(GNUPGHOME="${EPEL_DIR}" gpg --with-colons --with-fingerprint "${EPEL_DIR}/RPM-GPG-KEY-EPEL" 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}')" = "${EPEL_KEY_FINGERPRINT}" ] &&
+       rpm --import "${EPEL_DIR}/RPM-GPG-KEY-EPEL" &&
+       curl -fsSL --retry 3 "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${REV}.noarch.rpm" -o "${EPEL_DIR}/epel-release.rpm" &&
+       rpmkeys --checksig "${EPEL_DIR}/epel-release.rpm" | grep -qE 'signatures OK|pgp md5 OK' &&
+       yum install -y "${EPEL_DIR}/epel-release.rpm"; then
+        rm -rf "${EPEL_DIR}"
+        return 0
+    fi
+    rm -rf "${EPEL_DIR}"
+    echo "Warning: the EPEL release package could not be verified and installed" >&2
+    return 1
+}
+
 install_jq () {
     if command_exists apt-get; then
         apt-get -y update
         apt-get -y -q install jq
     elif command_exists yum; then
-        rpm -ivh https://dl.fedoraproject.org/pub/epel/epel-release-latest-$REV.noarch.rpm || true
-        yum -y install jq
+        # EPEL is needed only where the distribution has no jq
+        yum -y install jq || { install_epel_release && yum -y install jq; }
     fi
 
     if ! command_exists jq; then
@@ -387,9 +488,21 @@ get_os_info () {
     OS=$(uname | tr '[:upper:]' '[:lower:]')
 
     case "${OS}" in
-        windowsnt|darwin|sunos|aix)
+        windowsnt|sunos|aix)
             echo "Not supported OS"
             exit 1
+            ;;
+        darwin)
+            MACH=$(uname -m)
+
+            if [[ "${MACH}" != "x86_64" && "${MACH}" != "arm64" ]]; then
+                echo "Currently only supports 64bit OS's"
+                exit 1
+            fi
+
+            KERNEL=$(uname -r)
+            DIST=$(sw_vers -productName)
+            REV=$(sw_vers -productVersion)
             ;;
         linux)
             MACH=$(uname -m)
@@ -457,9 +570,16 @@ check_kernel () {
 }
 
 check_hardware () {
-    AVAILABLE_DISK_SPACE=$(df -m /  | tail -1 | awk '{ print $4 }')
-    TOTAL_MEMORY=$(free --mega | grep -oP '\d+' | head -n 1)
-    CPU_CORES_NUMBER=$(grep -c '^processor' /proc/cpuinfo)
+    if is_macos; then
+        # Containers get only the CPU and memory of the Docker Desktop VM
+        AVAILABLE_DISK_SPACE=$(df -m "$HOME" | tail -1 | awk '{ print $4 }')
+        TOTAL_MEMORY=$(( $(docker info --format '{{.MemTotal}}') / 1000000 ))
+        CPU_CORES_NUMBER=$(docker info --format '{{.NCPU}}')
+    else
+        AVAILABLE_DISK_SPACE=$(df -Pm / | awk 'NR == 2 { print $4 }')
+        TOTAL_MEMORY=$(free --mega | awk '/^Mem:/ { print $2 }')
+        CPU_CORES_NUMBER=$(nproc --all)
+    fi
 
     REQUIREMENTS_NOT_MET=""
 
@@ -477,6 +597,8 @@ check_hardware () {
 
     if [ -n "${REQUIREMENTS_NOT_MET}" ]; then
         printf "Minimal requirements are not met, your system needs:%b\n\n" "${REQUIREMENTS_NOT_MET}"
+        # Disk space is the host disk, only CPU and memory are limited by Docker Desktop
+        is_macos && [[ "${REQUIREMENTS_NOT_MET}" == *"of RAM"* || "${REQUIREMENTS_NOT_MET}" == *"CPU"* ]] && echo -e "CPU and memory limits can be raised in Docker Desktop: Settings > Resources\n"
 
         # Without a terminal there is nobody to ask
         if [ ! -t 0 ]; then
@@ -518,8 +640,13 @@ check_ports () {
 
     for PORT in "${ARRAY_PORTS[@]}"
     do
-        REGEXP=":$PORT$"
-        CHECK_RESULT=$(netstat -lnt | awk '{print $4}' | { grep $REGEXP || true; })
+        if is_macos; then
+            # BSD netstat prints listening addresses as *.80 or 127.0.0.1.80
+            CHECK_RESULT=$(netstat -an | awk '$1 ~ /^tcp/ && $6 == "LISTEN" {print $4}' | { grep "\.$PORT$" || true; })
+        else
+            REGEXP=":$PORT$"
+            CHECK_RESULT=$(netstat -lnt | awk '{print $4}' | { grep $REGEXP || true; })
+        fi
 
         if [[ $CHECK_RESULT != "" ]]; then
             if [[ $USED_PORTS != "" ]]; then
@@ -643,20 +770,70 @@ install_docker () {
     fi
 }
 
-docker_login () {
-    if [[ -n ${USERNAME} && -n ${PASSWORD}  ]]; then
-        echo "$PASSWORD" | docker login ${REGISTRY_URL} --username ${USERNAME} --password-stdin || { echo "Docker authentication failed"; exit 1; }
+install_docker_desktop () {
+    echo "Docker Desktop is not installed, installing it with Homebrew..."
+    "${BREW_BIN}" install --cask docker || { echo "Failed to install Docker Desktop, see https://docs.docker.com/desktop/setup/install/mac-install/"; exit 1; }
+    # The cask links the CLI into the Homebrew prefix, otherwise take it from the application
+    command_exists docker || export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
+    command_exists docker || { echo "docker was not found after the installation of Docker Desktop"; exit 1; }
+}
+
+prepare_docker_desktop () {
+    local DOCKER_DESKTOP_BIN="/Applications/Docker.app/Contents/Resources/bin"
+
+    # Docker Desktop may be installed without its CLI linked into PATH
+    if ! command_exists docker && [ -x "$DOCKER_DESKTOP_BIN/docker" ]; then
+        export PATH="$PATH:$DOCKER_DESKTOP_BIN"
+    fi
+
+    local START_TIMEOUT=180
+
+    if ! command_exists docker; then
+        # The uninstall must not install Docker Desktop, it has nothing to do with Docker then
+        [ "${1:-}" != "--no-install" ] || return 1
+        install_docker_desktop
+        # A fresh Docker Desktop waits for the user to accept its license and to allow its helper
+        START_TIMEOUT=600
+    fi
+
+    check_docker_version
+
+    if ! docker info >/dev/null 2>&1; then
+        echo "Starting Docker Desktop..."
+        [ "${START_TIMEOUT}" -le 180 ] || echo "Accept the license agreement and allow the helper in the Docker Desktop window, waiting up to ${START_TIMEOUT} seconds."
+        # By path first: right after the installation Launch Services does not know the application by name yet
+        { open /Applications/Docker.app || open -a Docker; } || { echo "Failed to start Docker Desktop"; exit 1; }
+        timeout "${START_TIMEOUT}" bash -c 'until docker info >/dev/null 2>&1; do sleep 3; done' || { echo "Docker Desktop did not start within ${START_TIMEOUT} seconds"; exit 1; }
     fi
 }
 
+docker_login () {
+    # Keep the password out of the xtrace output
+    local XTRACE_STATE=""
+    [[ $- == *x* ]] && XTRACE_STATE="on"
+    set +x
+    if [[ -n ${USERNAME} && -n ${PASSWORD}  ]]; then
+        echo "$PASSWORD" | docker login ${REGISTRY_URL} --username ${USERNAME} --password-stdin || { echo "Docker authentication failed"; exit 1; }
+    fi
+    if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+}
+
 make_directories () {
-    mkdir -p "$BASE_DIR/DocumentServer/data/certs"
-    mkdir -p "$BASE_DIR/DocumentServer/logs"
-    mkdir -p "$BASE_DIR/DocumentServer/fonts"
-    mkdir -p "$BASE_DIR/DocumentServer/forgotten"
+    mkdir -p "$BASE_DIR/DocumentServer/data/certs" "$BASE_DIR/DocumentServer/logs" "$BASE_DIR/DocumentServer/fonts" "$BASE_DIR/DocumentServer/forgotten" || { echo "Failed to create directories in $BASE_DIR"; exit 1; }
+}
+
+# Prints a quoted curl config line, so a credential reaches curl on stdin instead of its command line
+curl_config_line () {
+    local VALUE="${2//\\/\\\\}"
+    printf '%s = "%s"\n' "$1" "${VALUE//\"/\\\"}"
 }
 
 get_tag_from_registry() {
+    # Keep the credentials and the registry token out of the xtrace output
+    local XTRACE_STATE=""
+    [[ $- == *x* ]] && XTRACE_STATE="on"
+    set +x
+
     if [[ -n ${REGISTRY_URL} ]]; then
         if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
             CREDENTIALS=$(echo -n "$USERNAME:$PASSWORD" | base64)
@@ -667,16 +844,16 @@ get_tag_from_registry() {
         REGISTRY_TAGS_URL="${REGISTRY_URL%/}/v2/${IMAGE}/tags/list"
         JQ_FILTER='.tags[]?'
     else
-        if [[ -n ${USERNAME} && -n ${PASSWORD} ]]; then
-            CREDENTIALS=${USERNAME:+${PASSWORD:+-u ${USERNAME}:${PASSWORD}}}
-        fi
-        TOKEN=$(curl -fs ${CREDENTIALS} "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${IMAGE}:pull" | jq -r .token)
+        TOKEN=$({ [[ -z ${USERNAME} || -z ${PASSWORD} ]] || curl_config_line user "${USERNAME}:${PASSWORD}"; } \
+            | curl -fs -K - "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${IMAGE}:pull" | jq -r .token)
         AUTH_HEADER="Authorization: Bearer $TOKEN"
         REGISTRY_TAGS_URL="https://registry-1.docker.io/v2/${IMAGE}/tags/list"
         JQ_FILTER='.tags | map(select( test("^99\\.") | not )) | .[]'
     fi
 
-    mapfile -t TAGS_RESP < <(curl -s ${AUTH_HEADER:+-H "$AUTH_HEADER"} "$REGISTRY_TAGS_URL" | jq -r "$JQ_FILTER")
+    mapfile -t TAGS_RESP < <({ [ -z "$AUTH_HEADER" ] || curl_config_line header "$AUTH_HEADER"; } | curl -s -K - "$REGISTRY_TAGS_URL" | jq -r "$JQ_FILTER")
+
+    if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 }
 
 get_available_version() {
@@ -686,8 +863,8 @@ get_available_version() {
         exit 1
     fi
 
-    if ! command_exists curl; then install_curl >/dev/null 2>&1; fi
-    if ! command_exists jq; then install_jq >/dev/null 2>&1; fi
+    # The caller installs the tools: an exit inside the command substitution that calls this would be swallowed
+    command_exists curl && command_exists jq || { echo "curl and jq are required" >&2; return 1; }
 
     get_tag_from_registry "$IMAGE"
 
@@ -772,8 +949,11 @@ install_document_server () {
         if [ "$UPDATE" == "true" ]; then
             CURRENT_IMAGE_NAME=$(get_current_image_name "$DOCUMENT_CONTAINER_NAME")
             CURRENT_IMAGE_VERSION=$(get_current_image_version "$DOCUMENT_CONTAINER_NAME")
+            CURRENT_IMAGE_ID=$(docker inspect --format='{{.Image}}' "$DOCUMENT_SERVER_ID") || exit 1
+            TARGET_IMAGE_ID=$(docker inspect --type=image --format='{{.Id}}' "$DOCUMENT_IMAGE_NAME:$DOCUMENT_VERSION") || exit 1
 
-            if [ "$CURRENT_IMAGE_NAME" != "$DOCUMENT_IMAGE_NAME" ] || ([ "$CURRENT_IMAGE_VERSION" != "$DOCUMENT_VERSION" ] || [ "$SKIP_VERSION_CHECK" == "true" ]); then
+            if [ "$CURRENT_IMAGE_NAME" != "$DOCUMENT_IMAGE_NAME" ] || [ "$CURRENT_IMAGE_VERSION" != "$DOCUMENT_VERSION" ] ||
+               [ "$CURRENT_IMAGE_ID" != "$TARGET_IMAGE_ID" ] || [ "$SKIP_VERSION_CHECK" == "true" ]; then
                 PARAMETER_VALUE=$(get_container_env_parameter "$DOCUMENT_CONTAINER_NAME" "LETS_ENCRYPT_DOMAIN")
                 if [[ -n ${PARAMETER_VALUE} ]]; then
                     LETS_ENCRYPT_DOMAIN="${LETS_ENCRYPT_DOMAIN:-$PARAMETER_VALUE}"
@@ -789,8 +969,9 @@ install_document_server () {
                     WOPI_ENABLED="${WOPI_ENABLED:-$PARAMETER_VALUE}"
                 fi
 
-                _ee_bindings=$( [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && echo ",/var/lib/postgresql,/var/lib/rabbitmq,/var/lib/redis" )
-                check_bindings $DOCUMENT_SERVER_ID "/etc/$PRODUCT,/var/lib/$PRODUCT,/usr/share/fonts/truetype/custom${_ee_bindings}";
+                # Community does not use PostgreSQL, RabbitMQ and Redis since 10.0, but older images still declare their volumes
+                _embedded_bindings=",/var/lib/postgresql,/var/lib/rabbitmq,/var/lib/redis"
+                check_bindings $DOCUMENT_SERVER_ID "/etc/$PRODUCT,/var/lib/$PRODUCT,/usr/share/fonts/truetype/custom${_embedded_bindings}";
                 if docker exec ${DOCUMENT_CONTAINER_NAME} test -x /usr/bin/documentserver-prepare4shutdown; then
                     docker exec ${DOCUMENT_CONTAINER_NAME} /usr/bin/documentserver-prepare4shutdown
                 else
@@ -800,11 +981,13 @@ install_document_server () {
             else
                 RUN_DOCUMENT_SERVER="false"
                 echo "The latest version of ONLYOFFICE DOCUMENT SERVER is already installed."
+                install_license "$CURRENT_IMAGE_ID" || exit 1
                 docker start ${DOCUMENT_SERVER_ID}
             fi
         else
             RUN_DOCUMENT_SERVER="false"
             echo "ONLYOFFICE DOCUMENT SERVER is already installed."
+            install_license "$(docker inspect --format='{{.Image}}' "$DOCUMENT_SERVER_ID")" || exit 1
             docker start ${DOCUMENT_SERVER_ID}
         fi
     fi
@@ -818,13 +1001,18 @@ install_document_server () {
             args+=(-p 443:443)
         fi
 
+        args+=(-e "JWT_ENABLED=$JWT_ENABLED")
+        args+=(-e "JWT_HEADER=$JWT_HEADER")
+        # The secret reaches docker through a private env file, so it does not show up in the process list
+        local SECRET_ENV_FILE="" XTRACE_STATE=""
+        [[ $- == *x* ]] && XTRACE_STATE="on"
+        set +x
         if [[ -n ${JWT_SECRET} ]]; then
-            args+=(-e "JWT_ENABLED=$JWT_ENABLED")
-            args+=(-e "JWT_HEADER=$JWT_HEADER")
-            args+=(-e "JWT_SECRET=$JWT_SECRET")
-        else
-            args+=(-e "JWT_ENABLED=false")
+            SECRET_ENV_FILE=$(umask 077; mktemp) || { echo "Failed to create a temporary file"; exit 1; }
+            printf 'JWT_SECRET=%s\n' "$JWT_SECRET" > "$SECRET_ENV_FILE"
+            args+=(--env-file "$SECRET_ENV_FILE")
         fi
+        if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 
         if [[ -n ${LETS_ENCRYPT_DOMAIN} ]]; then
             args+=(-e "LETS_ENCRYPT_DOMAIN=$LETS_ENCRYPT_DOMAIN")
@@ -843,7 +1031,12 @@ install_document_server () {
         args+=(-v "$BASE_DIR/DocumentServer/fonts:/usr/share/fonts/truetype/custom")
         args+=(-v "$BASE_DIR/DocumentServer/forgotten:/var/lib/$PRODUCT/documentserver/App_Data/cache/files/forgotten")
 
-        if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
+        if [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && is_macos; then
+            # PostgreSQL and RabbitMQ need real file ownership, which Docker Desktop bind mounts do not provide
+            args+=(-v "${PRODUCT}_docs_db:/var/lib/postgresql")
+            args+=(-v "${PRODUCT}_docs_rabbitmq:/var/lib/rabbitmq")
+            args+=(-v "${PRODUCT}_docs_redis:/var/lib/redis")
+        elif [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
             args+=(-v "$BASE_DIR/DocumentServer/db:/var/lib/postgresql")
             args+=(-v "$BASE_DIR/DocumentServer/rabbitmq:/var/lib/rabbitmq")
             args+=(-v "$BASE_DIR/DocumentServer/redis:/var/lib/redis")
@@ -851,7 +1044,9 @@ install_document_server () {
 
         args+=("$DOCUMENT_IMAGE_NAME:$DOCUMENT_VERSION")
 
+        install_license "$DOCUMENT_IMAGE_NAME:$DOCUMENT_VERSION" || exit 1
         docker run --net ${NETWORK} -i -t -d --restart=always "${args[@]}"
+        [ -z "$SECRET_ENV_FILE" ] || rm -f "$SECRET_ENV_FILE"
 
         DOCUMENT_SERVER_ID=$(get_container_id "$DOCUMENT_CONTAINER_NAME")
 
@@ -888,11 +1083,19 @@ get_random_str () {
         LENGTH=12
     fi
 
-    VALUE=$(cat /dev/urandom | tr -dc A-Za-z0-9 | head -c ${LENGTH})
-    echo "$VALUE"
+    VALUE=""
+    # Filter finite chunks: cutting the endless stream with head makes tr fail with a broken pipe
+    while [ "${#VALUE}" -lt "$LENGTH" ]; do
+        VALUE+=$(head -c 1024 /dev/urandom | LC_ALL=C tr -dc A-Za-z0-9)
+    done
+    echo "${VALUE:0:LENGTH}"
 }
 
 set_jwt_secret () {
+    # Keep the secret out of the xtrace output
+    local XTRACE_STATE=""
+    [[ $- == *x* ]] && XTRACE_STATE="on"
+    set +x
     CURRENT_JWT_SECRET=""
 
     if [[ -z ${JWT_SECRET} ]]; then
@@ -903,10 +1106,22 @@ set_jwt_secret () {
         fi
     fi
 
-    if [[ -z ${JWT_SECRET} ]] && [[ "$UPDATE" != "true" ]]; then
-        JWT_SECRET=$(get_random_str 32)
-        [ $JWT_ENABLED = "true" ] && JWT_MESSAGE='JWT is enabled by default. A random secret is generated automatically. Run the command "docker exec $(sudo docker ps -q) sudo documentserver-jwt-status" to get information about JWT.'
+    # Images since 10.0.3 keep the secret they generated in the Data volume, so an update reuses it even without the old container
+    local SAVED_JWT_SECRET_FILE="$BASE_DIR/DocumentServer/data/.private/jwt_secret"
+    if [[ -z ${JWT_SECRET} ]] && [ -s "$SAVED_JWT_SECRET_FILE" ]; then
+        JWT_SECRET=$(cat "$SAVED_JWT_SECRET_FILE")
     fi
+
+    # A secret is generated only when none exists yet, an update without one would otherwise start with JWT disabled
+    if [[ -z ${JWT_SECRET} ]] && [ "$JWT_ENABLED" = "true" ]; then
+        JWT_SECRET=$(get_random_str 32)
+        if [ "$UPDATE" = "true" ]; then
+            JWT_MESSAGE='No JWT secret of the previous installation was found, a new random secret is generated: set it in the applications that use ONLYOFFICE Docs. Run the command "docker exec $(sudo docker ps -q) sudo documentserver-jwt-status" to get information about JWT.'
+        else
+            JWT_MESSAGE='JWT is enabled by default. A random secret is generated automatically. Run the command "docker exec $(sudo docker ps -q) sudo documentserver-jwt-status" to get information about JWT.'
+        fi
+    fi
+    if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 }
 
 set_jwt_enabled () {
@@ -960,11 +1175,11 @@ get_container_env_parameter () {
         CONTAINER_EXIST=$(docker ps -aqf "name=$CONTAINER_NAME")
 
         if [[ -n ${CONTAINER_EXIST} ]]; then
-            VALUE=$(docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' ${CONTAINER_NAME} | grep "${PARAMETER_NAME}=" | sed 's/^.*=//')
+            VALUE=$(docker inspect --format='{{range .Config.Env}}{{println .}}{{end}}' ${CONTAINER_NAME} | sed -n "s/^${PARAMETER_NAME}=//p")
         fi
     fi
 
-    echo "$VALUE"
+    printf '%s\n' "$VALUE"
 }
 
 remove_container () {
@@ -996,9 +1211,18 @@ uninstall () {
     read -r -p "Are you sure you want to uninstall ONLYOFFICE Docs? [y/N]: " DEP_CHOICE
     DEP_CHOICE=${DEP_CHOICE,,}
     [[ "$DEP_CHOICE" =~ ^(y|yes)$ ]] || { echo "Uninstall canceled."; exit 0; }
-    [ -n "$(get_container_id "$DOCUMENT_CONTAINER_NAME")" ] && remove_container "$DOCUMENT_CONTAINER_NAME"
-    docker network rm "$NETWORK" >/dev/null 2>&1 || echo "Failed to uninstall network ${NETWORK}."
+    local DOCKER_AVAILABLE=true
+    # Without Docker Desktop on macOS there is no container, only the local files are left to remove
+    if is_macos && ! prepare_docker_desktop --no-install; then
+        DOCKER_AVAILABLE=false
+        echo "Docker is not installed, only the local files in ${BASE_DIR} are removed."
+    fi
+    if [ "${DOCKER_AVAILABLE}" = true ]; then
+        [ -n "$(get_container_id "$DOCUMENT_CONTAINER_NAME")" ] && remove_container "$DOCUMENT_CONTAINER_NAME"
+        docker network rm "$NETWORK" >/dev/null 2>&1 || echo "Failed to uninstall network ${NETWORK}."
+    fi
     rm -rf "$BASE_DIR/DocumentServer"
+    is_macos && [ "${DOCKER_AVAILABLE}" = true ] && docker volume rm "${PRODUCT}_docs_db" "${PRODUCT}_docs_rabbitmq" "${PRODUCT}_docs_redis" >/dev/null 2>&1
     echo -e "\nUninstallation of ONLYOFFICE Docs \e[32mcompleted.\e[0m\n"
 }
 
@@ -1013,7 +1237,10 @@ pull_document_server () {
         DOCUMENT_VERSION="${TMP_ARRAY[2]}"
     else
         if [[ -z ${DOCUMENT_VERSION} ]]; then
-            DOCUMENT_VERSION=$(get_available_version "$DOCUMENT_IMAGE_NAME")
+            # Install the tools here: an exit inside the command substitution below would be swallowed
+            command_exists curl || (install_curl >/dev/null 2>&1) || { echo "Failed to install curl" >&2; exit 1; }
+            command_exists jq || (install_jq >/dev/null 2>&1) || { echo "Failed to install jq" >&2; exit 1; }
+            DOCUMENT_VERSION=$(get_available_version "$DOCUMENT_IMAGE_NAME") || exit 1
         fi
 
         pull_image ${DOCUMENT_IMAGE_NAME} ${DOCUMENT_VERSION}
@@ -1029,23 +1256,46 @@ pull_image () {
         exit 1
     fi
 
-    EXIST=$(docker images --format "{{.Repository}}:{{.Tag}}" | { grep -x "${IMAGE_NAME}:${IMAGE_VERSION}" || true; })
+    if [ "$UPDATE" != "true" ] &&
+       docker images --format "{{.Repository}}:{{.Tag}}" | grep -qx "${IMAGE_NAME}:${IMAGE_VERSION}"; then
+        return 0
+    fi
     COUNT=1
 
-    while [[ -z $EXIST && $COUNT -le 3 ]]; do
-        docker pull ${IMAGE_NAME}:${IMAGE_VERSION}
-        EXIST=$(docker images --format "{{.Repository}}:{{.Tag}}" | { grep -x "${IMAGE_NAME}:${IMAGE_VERSION}" || true; })
+    while [[ $COUNT -le 3 ]]; do
+        docker pull ${IMAGE_NAME}:${IMAGE_VERSION} && return 0
         (( COUNT++ ))
     done
 
-    if [[ -z $EXIST ]]; then
-        echo "Docker image $IMAGE_NAME:$IMAGE_VERSION not found"
-        exit 1
+    echo "Failed to pull Docker image $IMAGE_NAME:$IMAGE_VERSION"
+    exit 1
+}
+
+# Copies the license given with --licensepath and lets only the ds user of the image that runs read it
+install_license () {
+    local LICENSE_FILE="$BASE_DIR/DocumentServer/data/license.lic" DS_PASSWD_ENTRY DS_USER_NAME DS_USER_PASSWORD DS_UID DS_GID DS_USER_REST
+    if [ -n "${DS_LICENSE_PATH:-}" ]; then
+        install -m 600 "$DS_LICENSE_PATH" "$LICENSE_FILE" || return 1
+    fi
+    [ -f "$LICENSE_FILE" ] || return 0
+    # The macOS home directory is private already and Docker Desktop does not keep the file owners
+    if is_macos; then
+        chmod 644 "$LICENSE_FILE"
+        return
+    fi
+    # The uid of ds differs between images, so the owner is set again for the image that runs
+    DS_PASSWD_ENTRY=$(docker run --rm --network none --entrypoint getent "$1" passwd ds 2>/dev/null)
+    IFS=: read -r DS_USER_NAME DS_USER_PASSWORD DS_UID DS_GID DS_USER_REST <<< "$DS_PASSWD_ENTRY"
+    if [[ "$DS_UID" =~ ^[0-9]+$ && "$DS_GID" =~ ^[0-9]+$ ]]; then
+        chown "$DS_UID:$DS_GID" "$LICENSE_FILE" && chmod 640 "$LICENSE_FILE"
+    else
+        echo "Warning: the ds user of the image was not found, the license file stays readable by all users" >&2
+        chmod 644 "$LICENSE_FILE"
     fi
 }
 
 create_network () {
-    docker network inspect "${NETWORK}" &>/dev/null || docker network create --driver bridge "${NETWORK}"
+    docker network inspect "${NETWORK}" &>/dev/null || docker network create --driver bridge "${NETWORK}" >/dev/null
 }
 
 set_installation_type_data () {
@@ -1079,7 +1329,12 @@ start_installation () {
 
     check_os_info
 
-    check_kernel
+    if is_macos; then
+        # The hardware check reads the Docker Desktop VM limits, so Docker must be running first
+        prepare_docker_desktop
+    else
+        check_kernel
+    fi
 
     if [ "$SKIP_HARDWARE_CHECK" != "true" ]; then
         check_hardware
@@ -1089,11 +1344,13 @@ start_installation () {
         check_ports
     fi
 
-    if command_exists docker ; then
-        check_docker_version
-        service docker start
-    else
-        install_docker
+    if ! is_macos; then
+        if command_exists docker ; then
+            check_docker_version
+            service docker start
+        else
+            install_docker
+        fi
     fi
 
     docker_login
@@ -1104,7 +1361,6 @@ start_installation () {
 
     if [ "$INSTALL_DOCUMENT_SERVER" == "true" ]; then
         pull_document_server
-        [ -z "${DS_LICENSE_PATH:-}" ] || install -m 644 "$DS_LICENSE_PATH" "$BASE_DIR/DocumentServer/data/license.lic" || exit 1
         install_document_server
     elif [ "$INSTALL_DOCUMENT_SERVER" == "pull" ]; then
         pull_document_server

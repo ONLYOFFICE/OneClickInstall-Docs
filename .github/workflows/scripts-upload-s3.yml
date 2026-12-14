@@ -10,23 +10,29 @@ on:
       - '.github/**'
       - 'tests/**'
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Chart release
+    # Only master publishes the public installers; the environment lets the admins require an approval and hold the AWS secrets
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    environment: release
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Creating additional scripts
         run: |
           for EDITION in ENTERPRISE DEVELOPER; do
             cp -rf "./docs-install.sh" "./docs-${EDITION,,}-install.sh"
-            sed -i "/^PARAMETERS/s|\(-it\) [^\" ]\+|\1 ${EDITION}|g" "./docs-${EDITION,,}-install.sh"
+            sed -i "/^PARAMETERS\|^PARAMS=(/s|\(-it\) [^\" ]\+|\1 ${EDITION}|g" "./docs-${EDITION,,}-install.sh"
           done
 
       - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           aws-access-key-id: ${{ secrets.AWS_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET }}
@@ -34,7 +40,7 @@ jobs:
 
       - name: Upload scripts
         run: |
-          aws s3 cp . ${{ secrets.AWS_BUCKET_URL }}/docs --acl public-read --recursive --exclude "*" --include "*.sh" --exclude "tests/*"
+          aws s3 cp . ${{ secrets.AWS_BUCKET_URL }}/docs --acl public-read --recursive --exclude "*" --include "*.sh" --exclude "tests/*" --exclude ".github/*"
 
       - name: Invalidate CLOUDFRONT cache
         run: |

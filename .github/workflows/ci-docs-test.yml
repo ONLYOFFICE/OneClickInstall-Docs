@@ -34,7 +34,13 @@ on:
           ubuntu2204,
           ubuntu2404,
           ubuntu2604,
-          ubuntu2404-arm
+          centos9s-arm,
+          centos10-arm,
+          debian12-arm,
+          debian13-arm,
+          ubuntu2204-arm,
+          ubuntu2404-arm,
+          ubuntu2604-arm
       deb_build:
         type: boolean
         description: "Override: All DEB-based distros"
@@ -59,6 +65,9 @@ on:
   schedule:
     - cron: '0 21 * * 0'
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref_name }}
   cancel-in-progress: true
@@ -68,13 +77,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      arm_matrix: ${{ steps.set-matrix.outputs.arm_matrix }}
+      has_x86: ${{ steps.set-matrix.outputs.has_x86 }}
+      has_arm: ${{ steps.set-matrix.outputs.has_arm }}
       version: ${{ steps.get-version.outputs.version }}
     steps:
 
       - name: Set matrix names
         id: set-matrix
         env:
-          OS_ORDER: rhel7 rhel8 rhel9 centos7 centos8s centos9s centos10 amazonlinux2023 debian11 debian12 debian13 ubuntu2004 ubuntu2204 ubuntu2404 ubuntu2604
+          # A package from package_url is built for one architecture, x86_64
+          PACKAGE_URL_SET: ${{ github.event.inputs.package_url != '' }}
+          OS_ORDER: rhel7 rhel8 rhel9 centos7 centos8s centos9s centos10 amazonlinux2023 debian11 debian12 debian13 ubuntu2004 ubuntu2204 ubuntu2404 ubuntu2604 centos9s-arm centos10-arm debian12-arm debian13-arm ubuntu2204-arm ubuntu2404-arm ubuntu2604-arm
+          # x86_64: [name, Vagrant box organization, box]; ARM64: [name, "arm", runner label] plus [guest distro, version] for a systemd-nspawn guest
           OS_MAP: |
             {
               "rhel7":           ["RHEL 7",            "generic",    "rhel7"],
@@ -91,8 +106,16 @@ jobs:
               "ubuntu2004":      ["Ubuntu 20.04",      "onlyoffice", "base-ubuntu2004"],
               "ubuntu2204":      ["Ubuntu 22.04",      "onlyoffice", "base-ubuntu2204"],
               "ubuntu2404":      ["Ubuntu 24.04",      "onlyoffice", "base-ubuntu2404"],
-              "ubuntu2604":      ["Ubuntu 26.04",      "onlyoffice", "base-ubuntu2604"]
+              "ubuntu2604":      ["Ubuntu 26.04",      "onlyoffice", "base-ubuntu2604"],
+              "centos9s-arm":    ["CentOS 9 Stream [ARM]",  "arm", "ubuntu-24.04-arm", "centos", "9"],
+              "centos10-arm":    ["CentOS 10 Stream [ARM]", "arm", "ubuntu-24.04-arm", "centos", "10"],
+              "debian12-arm":    ["Debian 12 [ARM]",        "arm", "ubuntu-24.04-arm", "debian", "12"],
+              "debian13-arm":    ["Debian 13 [ARM]",        "arm", "ubuntu-24.04-arm", "debian", "13"],
+              "ubuntu2204-arm":  ["Ubuntu 22.04 [ARM]",     "arm", "ubuntu-22.04-arm"],
+              "ubuntu2404-arm":  ["Ubuntu 24.04 [ARM]",     "arm", "ubuntu-24.04-arm"],
+              "ubuntu2604-arm":  ["Ubuntu 26.04 [ARM]",     "arm", "ubuntu-26.04-arm"]
             }
+          DISTROS_INPUT: ${{ github.event.inputs.distros }}
         run: |
           declare -A os_set
 
@@ -101,7 +124,6 @@ jobs:
             for os in $(jq -r 'keys[] | select(. != "rhel7" and . != "centos7")' <<< "$OS_MAP"); do os_set["$os"]=1; done
           # Handle individual distro selection (only when no override flags set)
           elif [[ "${{ github.event.inputs.deb_build }}" != "true" && "${{ github.event.inputs.rpm_build }}" != "true" ]]; then
-            DISTROS_INPUT="${{ github.event.inputs.distros }}"
             for os in ${DISTROS_INPUT//,/ }; do
               os_trimmed="$(echo "$os" | xargs)"
               [[ -n "$os_trimmed" ]] && os_set["$os_trimmed"]=1
@@ -116,12 +138,22 @@ jobs:
           [[ "${{ github.event.inputs.rpm_build }}" == "true" ]] && \
             for os in $(jq -r 'to_entries[] | select((.value[0] | test("CentOS|RHEL|Amazon")) and (.key != "rhel7" and .key != "centos7")) | .key' <<< "$OS_MAP"); do os_set["$os"]=1; done
 
-          # Build matrix in defined order
-          matrix=$(jq -c -n --argjson map "$OS_MAP" --arg order "$OS_ORDER" \
-            --argjson list "$(printf '%s\n' "${!os_set[@]}" | jq -R . | jq -s .)" \
-            '{include: [($order | split(" "))[] | select(. as $k | $list[] == $k) | {name: $map[.][0], os: ($map[.][2] // .), distr: $map[.][1]}]}')
+          if [[ "$PACKAGE_URL_SET" == "true" ]]; then
+            for os in "${!os_set[@]}"; do [[ "$os" != *-arm ]] || unset "os_set[$os]"; done
+          fi
 
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          # Build the matrices in the defined order
+          all=$(jq -c -n --argjson map "$OS_MAP" --arg order "$OS_ORDER" \
+            --argjson list "$(printf '%s\n' "${!os_set[@]}" | jq -R 'select(length > 0)' | jq -s .)" \
+            '[($order | split(" "))[] | select(. as $k | $list | index($k)) | {name: $map[.][0], os: ($map[.][2] // .), distr: $map[.][1]} + (if $map[.][3] then {guest: $map[.][3], version: $map[.][4]} else {} end)]')
+
+          # Entries with distr "arm" run on arm64 runners (os holds the runner label), the rest in Vagrant VMs
+          {
+            echo "matrix=$(jq -c '{include: map(select(.distr != "arm"))}' <<< "$all")"
+            echo "arm_matrix=$(jq -c '{include: map(select(.distr == "arm") | {name, runner: .os} + (if has("guest") then {guest, version} else {} end))}' <<< "$all")"
+            echo "has_x86=$(jq 'map(select(.distr != "arm")) | length > 0' <<< "$all")"
+            echo "has_arm=$(jq 'map(select(.distr == "arm")) | length > 0' <<< "$all")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Get latest release version
         id: get-version
@@ -138,6 +170,7 @@ jobs:
   vagrant-up:
     name: "${{ matrix.name }}"
     needs: [prepare]
+    if: needs.prepare.outputs.has_x86 == 'true'
     runs-on: ubuntu-22.04
     defaults:
       run:
@@ -158,7 +191,7 @@ jobs:
           sudo rm -rf /usr/local/lib/android || true
 
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Download package
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.package_url != ''
@@ -178,21 +211,20 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           set -eux
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.gpg
+          # virtualbox.org and hashicorp.com answer 504 or stall now and then: retry instead of failing the job
+          fetch() { curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --speed-limit 10240 --speed-time 60 "$@"; }
+          fetch --max-time 120 https://apt.releases.hashicorp.com/gpg -o /tmp/hashicorp.gpg
           sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg /tmp/hashicorp.gpg
           sudo echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
-          sudo apt update -y
-          sudo apt-get install -y vagrant aria2
-          # Temporary install VBox 7.1.12 via curl (.deb) to avoid SSH/NAT issues in 7.1.14
-          VBOX_DEB=$(curl -fsSL https://download.virtualbox.org/virtualbox/7.1.12/MD5SUMS | grep -oE 'virtualbox-7\.1_7\.1\.12-[0-9]+~Ubuntu~jammy_amd64\.deb' | head -n1)
-          [ -n "$VBOX_DEB" ] || { echo "ERROR: could not detect VBox .deb filename"; exit 1; }
-          curl -fsSL "https://download.virtualbox.org/virtualbox/7.1.12/${VBOX_DEB}" -o /tmp/vbox.deb
-          sudo apt-get install -y /tmp/vbox.deb
+          sudo apt-get -o Acquire::Retries=5 update -y
+          sudo apt-get -o Acquire::Retries=5 install -y vagrant aria2
+          # The newest VirtualBox from Oracle's repository that this Vagrant supports
+          bash .github/scripts/install-virtualbox.sh
 
       - name: "Boot VM for ${{matrix.name}}"
         id: boot
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 55
         env:
           DISTR: ${{ matrix.distr }}
           OS: ${{ matrix.os }}
@@ -210,7 +242,7 @@ jobs:
 
           # Prefetch the box with multi-connection aria2 — vagrant's own downloader is single-stream (falls back to it below if aria2 fails, e.g. a CDN rate-limit near completion on large boxes)
           box_name="${DISTR}/${OS}"
-          box_url=$(curl -fsSL "https://vagrantcloud.com/api/v2/vagrant/${box_name}" \
+          box_url=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 --connect-timeout 30 --max-time 60 "https://vagrantcloud.com/api/v2/vagrant/${box_name}" \
             | jq -r '[.versions[0].providers[] | select(.name == "virtualbox" and (.architecture // "amd64") == "amd64")][0].url // empty' || true)
           if [ -n "$box_url" ]; then
             aria2_opts=(-x16 -s16 -k4M --max-tries=5 --retry-wait=3 --file-allocation=none --console-log-level=warn --summary-interval=30 -d /tmp -o vagrant.box)
@@ -227,14 +259,20 @@ jobs:
             echo "--- host diagnostics ---"
             VBoxManage list hostinfo || true
             dmesg 2>/dev/null | tail -50 || true
+            # power off first: the VBoxHeadless command line carries the VM name vagrant_*, so pkill below would kill it uncleanly
+            for vm_id in $(timeout 60 VBoxManage list runningvms 2>/dev/null | awk -F'"' '$2 ~ /^vagrant_/ {print $2}'); do
+              timeout 60 VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
+            done
             pkill -TERM -f '[v]agrant|[r]uby.*vagrant' || true
             sleep 5
             pkill -KILL -f '[v]agrant|[r]uby.*vagrant' || true
-            # a hung/timed-out VM can survive the killed vagrant/ruby wrapper and keep the forwarded port bound
-            for vm_id in $(VBoxManage list runningvms 2>/dev/null | awk -F'"' '{print $2}'); do
-              VBoxManage controlvm "$vm_id" poweroff 2>/dev/null || true
-            done
-            vagrant destroy --force || true
+            timeout --kill-after=30s 120 vagrant destroy --force || {
+              # a destroy cut short leaves the VM registered and .vagrant pointing at it, so the retry would reuse it
+              for vm_id in $(timeout 60 VBoxManage list vms 2>/dev/null | awk -F'"' '$2 ~ /^vagrant_/ {print $2}'); do
+                timeout 60 VBoxManage unregistervm "$vm_id" --delete 2>/dev/null || true
+              done
+              rm -rf .vagrant || true
+            }
             timeout --kill-after=60s 20m vagrant up --no-provision --provider=virtualbox
           }
 
@@ -278,15 +316,26 @@ jobs:
         if: steps.boot.outcome == 'success'
         run: |
           if vagrant status | grep -q "running"; then
-            vagrant ssh -c "sudo bash /home/vagrant/tests/vagrant/post-install.sh healthcheck"
+            vagrant ssh -c "sudo bash /home/vagrant/tests/vagrant/post-install.sh healthcheck '$INSTALLATION_TYPE'"
           else
             echo "VM is not running, skipping health check"
           fi
 
       - name: Smoke test
         if: steps.boot.outcome == 'success'
-        timeout-minutes: 10
+        timeout-minutes: 20
+        env:
+          SMOKE_ARTIFACTS: ${{ runner.temp }}/smoke-artifacts
         run: bash smoke-test.sh
+
+      - name: Upload smoke screenshots
+        if: failure() && steps.boot.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-${{ matrix.name }}
+          path: ${{ runner.temp }}/smoke-artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Uninstall
         if: steps.boot.outcome == 'success'
@@ -321,55 +370,108 @@ jobs:
           vagrant destroy --force || true
           vagrant global-status --prune || true
 
-  arm-native:
-    name: "Ubuntu 24.04 [ARM]"
+  arm64-install:
+    name: "${{ matrix.name }}"
     needs: [prepare]
-    if: github.event.inputs.rpm_build != 'true' && github.event.inputs.package_url == '' && (github.event_name == 'schedule' || github.event_name == 'push' || contains(github.event.inputs.distros, 'ubuntu2404-arm'))
-    runs-on: ubuntu-24.04-arm
+    # Ubuntu runs on the arm64 runner itself; Debian and CentOS Stream run in systemd-nspawn guests (tests/arm/package-install.sh)
+    if: needs.prepare.outputs.has_arm == 'true'
+    runs-on: ${{ matrix.runner }}
     env:
       VER: ${{ needs.prepare.outputs.version }}
       LICENSE_ENTERPRISE: ${{ secrets.LICENSE_ENTERPRISE }}
       INSTALLATION_TYPE: ${{ github.event.inputs.installationtype || 'enterprise' }}
+      GUEST_DISTRO: ${{ matrix.guest }}
+      GUEST_VERSION: ${{ matrix.version }}
+    strategy:
+      fail-fast: false
+      matrix: ${{fromJSON(needs.prepare.outputs.arm_matrix)}}
+
     steps:
     - name: Free Disk Space
+      if: matrix.guest == ''
       run: |
         sudo rm -rf /usr/local/lib/android || true
+        # The runner's apache2 is removed; its distro nginx stays, so the install also covers a host that already has nginx
+        sudo systemctl stop apache2 2>/dev/null || true
+        sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y 'apache2*' || true
 
     - name: Checkout code
-      uses: actions/checkout@v6
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Boot guest
+      if: matrix.guest != ''
+      timeout-minutes: 25
+      run: bash tests/arm/package-install.sh boot
 
     - name: Prepare Enterprise license
       if: env.INSTALLATION_TYPE == 'enterprise'
-      run: (umask 077; printf '%s' "$LICENSE_ENTERPRISE" > /tmp/docs-license.lic)
+      run: |
+        if [[ -n "$GUEST_DISTRO" ]]; then
+          printf '%s' "$LICENSE_ENTERPRISE" | bash tests/arm/package-install.sh license
+        else
+          (umask 077; printf '%s' "$LICENSE_ENTERPRISE" > /tmp/docs-license.lic)
+        fi
 
     - name: Install
+      id: install
       timeout-minutes: 20
       run: |
         set -eux
         install_args="--skiphardwarecheck true"
-        [[ "${{ github.event_name }}" == "schedule" ]] && source_args="-ds true" || { source_args="-ds false -v ${VER} -tr true"; install_args+=" --localscripts true"; }
-        sudo timeout --kill-after=60s 15m bash tests/vagrant/install.sh $source_args -it '${{ github.event.inputs.installationtype || 'enterprise' }}' -arg "$install_args"
-
-    - name: Smoke test
-      timeout-minutes: 10
-      run: |
-        # start the example and wait for background fonts/static generation to finish
-        sudo systemctl start ds-example
-        timeout 5m bash -c 'while pgrep -f "documentserver-(generate-allfonts|static-gzip)" >/dev/null; do sleep 5; done'
-
-        # arm64 runners have no Chrome/chromedriver builds — fall back to the selenium container there
-        if ! command -v google-chrome >/dev/null; then
-          docker pull -q selenium/standalone-chromium:latest
-          docker run -d --name selenium --network host --shm-size 2g selenium/standalone-chromium:latest
-          timeout 60 bash -c 'until curl -sf http://localhost:4444/status | grep -qE "\"ready\":\s*true"; do sleep 2; done' \
-            || { echo "::error::selenium container is not ready"; exit 1; }
-          export SELENIUM_REMOTE_URL=http://localhost:4444
+        if [[ "${{ github.event_name }}" == "schedule" ]]; then
+          ARGS=(-ds true)
+        else
+          ARGS=(-ds false -v "${VER}" -tr true)
+          install_args+=" --localscripts true"
+        fi
+        ARGS+=(-it "$INSTALLATION_TYPE" -arg "$install_args")
+        if [[ -n "$GUEST_DISTRO" ]]; then
+          timeout --kill-after=60s 15m bash tests/arm/package-install.sh install "${ARGS[@]}"
+        else
+          sudo timeout --kill-after=60s 15m bash tests/vagrant/install.sh "${ARGS[@]}"
         fi
 
-        PIP_BREAK_SYSTEM_PACKAGES=1 pip install -q --disable-pip-version-check -r tests/smoke/requirements.txt
-        CHECK_ADMINPANEL=true python3 -m pytest tests/smoke/test_docs_smoke.py -v -s
-
-    - name: Uninstall
+    - name: Health check
       timeout-minutes: 10
       run: |
+        if [[ -n "$GUEST_DISTRO" ]]; then exec bash tests/arm/package-install.sh healthcheck "$INSTALLATION_TYPE"; fi
+        sudo bash tests/vagrant/post-install.sh healthcheck "$INSTALLATION_TYPE"
+
+    - name: Smoke test
+      timeout-minutes: 20
+      env:
+        SMOKE_ARTIFACTS: ${{ runner.temp }}/smoke-artifacts
+      run: |
+        # The guest shares the runner's network, so Docs fetches the test files from 127.0.0.1 in both cases
+        if [[ -n "$GUEST_DISTRO" ]]; then export DS_EXEC="bash $PWD/tests/arm/package-install.sh exec"; fi
+        DS_SERVICES=systemd SMOKE_FILES_HOST=127.0.0.1 bash tests/smoke/run-smoke.sh
+
+    - name: Upload smoke screenshots
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: smoke-${{ matrix.name }}
+        path: ${{ runner.temp }}/smoke-artifacts/
+        if-no-files-found: ignore
+        retention-days: 7
+
+    # Before the uninstall, which removes the logs of a failed health check or smoke test
+    - name: Collect logs
+      if: failure()
+      run: |
+        if [[ -n "$GUEST_DISTRO" ]]; then exec bash tests/arm/package-install.sh logs; fi
+        sudo bash tests/vagrant/post-install.sh logs
+
+    # Run even when the health check or the smoke test failed, as long as the install itself succeeded
+    - name: Uninstall
+      if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+      timeout-minutes: 10
+      run: |
+        if [[ -n "$GUEST_DISTRO" ]]; then
+          exec bash tests/arm/package-install.sh uninstall ${{ github.event_name != 'schedule' && '--localscripts true' || '' }}
+        fi
         sudo bash tests/vagrant/post-install.sh uninstall ${{ github.event_name != 'schedule' && '--localscripts true' || '' }}
+
+    - name: Stop guest
+      if: always() && matrix.guest != ''
+      run: bash tests/arm/package-install.sh cleanup
