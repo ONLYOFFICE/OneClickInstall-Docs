@@ -45,28 +45,26 @@ cat<<EOF
 
 EOF
 
-apt-get -y update
-apt-get install -yq locales dirmngr curl
+apt-get -y update --allow-releaseinfo-change -o DPkg::Lock::Timeout=60
+apt-get install -yq -o DPkg::Lock::Timeout=60 locales dirmngr curl jq
 
 locale-gen en_US.UTF-8
 
 # setup msttcorefonts
 echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | debconf-set-selections
-if [ "$DIST" = "debian" ] && ! apt-cache show ttf-mscorefonts-installer &>/dev/null; then
-    printf 'deb http://deb.debian.org/debian/ %s main contrib\ndeb-src http://deb.debian.org/debian/ %s main contrib\n' \
-        "$DISTRIB_CODENAME" "$DISTRIB_CODENAME" > /etc/apt/sources.list
-fi
 
 #add nginx repo
 curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/nginx.gpg
 echo "deb [signed-by=/usr/share/keyrings/nginx.gpg] https://nginx.org/packages/$DIST/ $DISTRIB_CODENAME nginx" | tee /etc/apt/sources.list.d/nginx.list
-# skip if nginx is already installed - avoids swapping out nginx-extras
-dpkg -s nginx >/dev/null 2>&1 || dpkg -s nginx-extras >/dev/null 2>&1 && _nginx_pkg="" || _nginx_pkg="nginx"
+prepare_nginx_install
 
 [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && _ee_pkgs="redis-server postgresql rabbitmq-server" || _ee_pkgs=
 
-apt-get -y update
-apt-get install -yq ${_nginx_pkg} ${_ee_pkgs}
+apt-get -y update --allow-releaseinfo-change -o DPkg::Lock::Timeout=60
+[ -z "$NGINX_PKG" ] || apt-get install -yq -o DPkg::Lock::Timeout=60 "${NGINX_INSTALL_OPTS[@]}" "$NGINX_PKG"
+[ -z "$_ee_pkgs" ] || apt-get install -yq -o DPkg::Lock::Timeout=60 ${_ee_pkgs}
+
+finish_nginx_install
 
 if [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && [ -e /etc/redis/redis.conf ]; then
     sed -E -i "s_^bind.*_bind 127.0.0.1_; /^save\s[0-9]+/d" /etc/redis/redis.conf

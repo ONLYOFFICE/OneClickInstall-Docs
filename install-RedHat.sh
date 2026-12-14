@@ -54,7 +54,21 @@ res_rabbitmq_update () {
     RES_CHOICE="Please, enter Y or N"
 }
 
+require_value() {
+    [ -n "${2-}" ] && return 0
+    case "$1" in
+        --packagepath | --licensepath ) echo "Error: ${1} requires a file path" >&2 ;;
+        * ) echo "Error: Missing value for ${1}" >&2 ;;
+    esac
+    exit 1
+}
+
 while [ "$1" != "" ]; do
+    case $1 in
+        -h | "-?" | --help ) ;;
+        -* ) require_value "$1" "$2" ;;
+    esac
+
     case $1 in
 
         -it | --installationtype | --installation_type )
@@ -135,22 +149,16 @@ while [ "$1" != "" ]; do
         ;;
 
         --packagepath )
-            if [ "$2" != "" ]; then
-                DS_PACKAGE_PATH=$2
-                shift
-            else
-                echo "Error: --packagepath requires a file path" >&2
-                exit 1
-            fi
-        ;;
-
-        --licensepath )
-            [ -n "$2" ] || { echo "Error: --licensepath requires a file path" >&2; exit 1; }
-            DS_LICENSE_PATH="$2"
+            DS_PACKAGE_PATH=$2
             shift
         ;;
 
-        -? | -h | --help )
+        --licensepath )
+            DS_LICENSE_PATH=$2
+            shift
+        ;;
+
+        '-?' | -h | --help )
             echo "  Usage $0 [PARAMETER] [[PARAMETER], ...]"
             echo "    Parameters:"
             echo "      -it, --installationtype           installation type (COMMUNITY|ENTERPRISE|DEVELOPER)"
@@ -177,6 +185,14 @@ done
 if [ -z "${INSTALLATION_TYPE}" ]; then
     INSTALLATION_TYPE=${INSTALLATION_TYPE:-ENTERPRISE}
 fi
+
+# docs-install.sh passes the secret in the environment, the command line parameter still wins; it stays out of the xtrace output
+XTRACE_STATE=""
+[[ $- == *x* ]] && XTRACE_STATE="on"
+set +x
+JWT_SECRET=${JWT_SECRET:-${OCI_JWT_SECRET:-}}
+if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+unset OCI_JWT_SECRET XTRACE_STATE
 
 if [ -z "${UPDATE}" ]; then
     UPDATE="false"
@@ -217,12 +233,12 @@ fi
 
 [ -z "${DS_LICENSE_PATH:-}" ] || [ -f "$DS_LICENSE_PATH" ] || { echo "Error: license file not found: $DS_LICENSE_PATH" >&2; exit 1; }
 
-DOWNLOAD_URL_PREFIX="https://download.onlyoffice.com/docs/install-RedHat"
-[ -n "${GIT_BRANCH}" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}/install-RedHat"
+DOWNLOAD_BASE_URL="https://download.onlyoffice.com/docs"
+[ -n "${GIT_BRANCH}" ] && DOWNLOAD_BASE_URL="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}"
 
 # Downloads a script into REMOTE_SCRIPT and exits on errors; the caller sources it, because a source inside a function makes its declare variables local
 fetch_remote_script() {
-    REMOTE_SCRIPT=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX%/install-RedHat}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
+    REMOTE_SCRIPT=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_BASE_URL}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
     [ -n "${REMOTE_SCRIPT}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
     bash -n <<< "${REMOTE_SCRIPT}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
 }

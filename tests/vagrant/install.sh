@@ -40,13 +40,14 @@ prepare_vm() {
   fi
 
   if [ "${VERSION_CODENAME:-}" = "bullseye" ]; then
-    # Debian 11 reached EOL on 2026-08-31
+    # Debian 11 reached EOL on 2026-08-31 - repoint apt to the archive mirrors
+    # Add contrib only to the main archive; disable expiry checks for both archives.
     sed -Ei \
-      -e 's#https?://(security|deb)\.debian\.org/debian-security#https://snapshot.debian.org/archive/debian-security/20260901T000000Z#g' \
+      -e 's#https?://(security|deb)\.debian\.org/debian-security#https://archive.debian.org/debian-security#g' \
       -e 's#https?://deb\.debian\.org/debian#https://archive.debian.org/debian#g' \
-      -e '/archive\.debian\.org\/debian/ { / contrib/! s/$/ contrib/; }' \
-      -e '/(archive\.debian\.org\/debian|snapshot\.debian\.org\/archive\/debian-security)/ { /check-valid-until=no/! s|^(deb(-src)?) \[|\1 [check-valid-until=no |; }' \
-      -e '/(archive\.debian\.org\/debian|snapshot\.debian\.org\/archive\/debian-security)/ { /check-valid-until=no/! s|^(deb(-src)?) |\1 [check-valid-until=no] |; }' \
+      -e '/archive\.debian\.org\/debian\/?[[:space:]]/ { / contrib/! s/$/ contrib/; }' \
+      -e '/archive\.debian\.org\/debian(-security)?\/?[[:space:]]/ { /check-valid-until=no/! s|^(deb(-src)?) \[|\1 [check-valid-until=no |; }' \
+      -e '/archive\.debian\.org\/debian(-security)?\/?[[:space:]]/ { /check-valid-until=no/! s|^(deb(-src)?) |\1 [check-valid-until=no] |; }' \
       /etc/apt/sources.list
   fi
 
@@ -78,13 +79,13 @@ prepare_vm() {
       cat <<'EOF' | sudo tee /etc/yum.repos.d/centos-stream-9.repo >/dev/null
 [centos9s-baseos]
 name=CentOS Stream 9 - BaseOS
-baseurl=http://mirror.stream.centos.org/9-stream/BaseOS/x86_64/os/
+baseurl=https://mirror.stream.centos.org/9-stream/BaseOS/$basearch/os/
 enabled=1
 gpgcheck=0
 
 [centos9s-appstream]
 name=CentOS Stream 9 - AppStream
-baseurl=http://mirror.stream.centos.org/9-stream/AppStream/x86_64/os/
+baseurl=https://mirror.stream.centos.org/9-stream/AppStream/$basearch/os/
 enabled=1
 gpgcheck=0
 EOF
@@ -116,17 +117,17 @@ EOF
 
     if [ "$REV" = "8" ]; then
       if grep -qi 'centos' /etc/redhat-release 2>/dev/null; then
-        sudo sed -i 's|^mirrorlist=|#&|; s|^#baseurl=http://mirror.centos.org|baseurl=http://vault.centos.org|' /etc/yum.repos.d/CentOS-*
+        sudo sed -i 's|^mirrorlist=|#&|; s|^#baseurl=http://mirror.centos.org|baseurl=https://vault.centos.org|' /etc/yum.repos.d/CentOS-*
       else
         cat <<'EOF' | sudo tee /etc/yum.repos.d/CentOS-Vault.repo >/dev/null
 [BaseOS]
 name=CentOS-8 - Base
-baseurl=http://vault.centos.org/8.5.2111/BaseOS/x86_64/os/
+baseurl=https://vault.centos.org/8.5.2111/BaseOS/x86_64/os/
 gpgcheck=0
 enabled=1
 [AppStream]
 name=CentOS-8 - AppStream
-baseurl=http://vault.centos.org/8.5.2111/AppStream/x86_64/os/
+baseurl=https://vault.centos.org/8.5.2111/AppStream/x86_64/os/
 gpgcheck=0
 enabled=1
 EOF

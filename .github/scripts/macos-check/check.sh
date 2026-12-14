@@ -18,6 +18,7 @@ chmod +x "${FAKE_BIN}/docker" "${FAKE_BIN}/open"
 INSTALL_DIR="${WORK_DIR}/docs"
 mkdir -p "${INSTALL_DIR}"
 cp "${REPO_DIR}/docs-install.sh" "${REPO_DIR}/install.sh" "${INSTALL_DIR}/"
+mkdir -p "${INSTALL_DIR}/common" && cp "${REPO_DIR}/common/logging.sh" "${INSTALL_DIR}/common/"
 echo "dummy license" > "${WORK_DIR}/license.lic"
 
 # Every scenario gets its own HOME and fake Docker state, so nothing leaks between them
@@ -85,13 +86,19 @@ expect_log "-v ${SCENARIO_HOME}/onlyoffice/DocumentServer/data:/var/www/onlyoffi
 for DIRECTORY in data logs fonts forgotten; do
     [ -d "${SCENARIO_HOME}/onlyoffice/DocumentServer/${DIRECTORY}" ] || fail "no ~/onlyoffice/DocumentServer/${DIRECTORY}"
 done
-# 32 random characters, made by get_random_str with the GNU tr
-grep -qE 'JWT_SECRET=[A-Za-z0-9]{32}( |$)' "${FAKE_DOCKER_STATE}/docker.log" || fail "the JWT secret is missing or has a wrong length"
+# 32 random characters, made by get_random_str with the GNU tr, passed in an env file instead of the command line
+grep -qE '^JWT_SECRET=[A-Za-z0-9]{32}$' "${FAKE_DOCKER_STATE}/env_file" 2> /dev/null || fail "the JWT secret is missing or has a wrong length"
+expect_no_log "JWT_SECRET="
+expect_log "-e JWT_ENABLED=true"
+ls "${INSTALL_DIR}"/OneClick*.log > /dev/null 2>&1 && fail "the log file stays after a successful install"
 end_scenario
 
 new_scenario "Enterprise install keeps PostgreSQL, RabbitMQ and Redis in Docker volumes"
-run_wrapper -ls true -it enterprise -di onlyoffice/documentserver-ee -dv 9.1.0 -skiphc true --licensepath "${WORK_DIR}/license.lic"
+run_wrapper -ls true -it enterprise -di onlyoffice/documentserver-ee -dv 9.1.0 -skiphc true --licensepath "${WORK_DIR}/license.lic" -js given-secret
 expect_rc 0
+# The secret given to the wrapper reaches the container, but no command line
+grep -qx 'JWT_SECRET=given-secret' "${FAKE_DOCKER_STATE}/env_file" 2> /dev/null || fail "the given JWT secret did not reach the container"
+expect_no_log "given-secret"
 expect_log "-v onlyoffice_docs_db:/var/lib/postgresql"
 expect_log "-v onlyoffice_docs_rabbitmq:/var/lib/rabbitmq"
 expect_log "-v onlyoffice_docs_redis:/var/lib/redis"
@@ -123,10 +130,21 @@ expect_no_log "run --net"
 end_scenario
 
 new_scenario "Low Docker Desktop resources"
-FAKE_DOCKER_MEM=2000000000 FAKE_DOCKER_CPU=1 run_wrapper -ls true -it community -dv 9.1.0
+rm -f "${INSTALL_DIR}"/OneClick*.log
+FAKE_DOCKER_MEM=2000000000 FAKE_DOCKER_CPU=1 run_wrapper -ls true -it community -dv 9.1.0 -js check-secret
 expect_rc 1
 expect_output "of RAM (available: 2000 MB)"
 expect_output "Settings > Resources"
+# A failed run keeps the log, headed by the masked command line and the host summary
+LOG_FILE=$(ls "${INSTALL_DIR}"/OneClick*.log 2> /dev/null | head -n 1)
+if [ -z "${LOG_FILE}" ]; then
+    fail "no log file after a failed install"
+else
+    grep -q '^Command: bash install.sh ' "${LOG_FILE}" || fail "the log has no command line"
+    grep -q '^OS: macOS' "${LOG_FILE}" || fail "the log has no host summary"
+    grep -q 'check-secret' "${LOG_FILE}" && fail "the secret reached the log"
+    grep -qF "of RAM (available: 2000 MB)" "${LOG_FILE}" || fail "the installer output is not in the log"
+fi
 end_scenario
 
 new_scenario "Running under sudo is refused"
@@ -136,6 +154,8 @@ if sudo -n true 2> /dev/null; then
     RC=$?
     expect_rc 1
     expect_output "without sudo"
+    # The refused run leaves a root-owned log that would block the next scenario started within the same second
+    sudo -n rm -f "${INSTALL_DIR}"/OneClick*.log
 else
     echo "skipped: sudo is not available"
 fi

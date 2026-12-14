@@ -9,24 +9,36 @@ on:
       - '**/LICENSE'
       - '.github/**'
       - 'tests/**'
+  # Republishes the installers after a change that the paths filter skips (e.g. this workflow itself)
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     name: Chart release
+    # Only master publishes the public installers; the environment lets the admins require an approval and hold the AWS secrets
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    environment: release
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Creating additional scripts
         run: |
           for EDITION in ENTERPRISE DEVELOPER; do
             cp -rf "./docs-install.sh" "./docs-${EDITION,,}-install.sh"
-            sed -i "/^PARAMETERS\|^PARAMS=(/s|\(-it\) [^\" ]\+|\1 ${EDITION}|g" "./docs-${EDITION,,}-install.sh"
+            sed -i "/^PARAMETERS\|^PARAMS=(/s|\(-it\) [^\" )]\+|\1 ${EDITION}|g" "./docs-${EDITION,,}-install.sh"
+            # Never publish a wrapper that does not parse or still installs another edition
+            bash -n "./docs-${EDITION,,}-install.sh"
+            grep -qE "^(PARAMETERS|PARAMS)=.*-it ${EDITION}([^A-Za-z_]|$)" "./docs-${EDITION,,}-install.sh" \
+              || { echo "::error::docs-${EDITION,,}-install.sh: the default edition was not set to ${EDITION}"; exit 1; }
           done
 
       - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           aws-access-key-id: ${{ secrets.AWS_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET }}
