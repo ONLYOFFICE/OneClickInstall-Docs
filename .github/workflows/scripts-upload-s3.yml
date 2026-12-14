@@ -9,6 +9,8 @@ on:
       - '**/LICENSE'
       - '.github/**'
       - 'tests/**'
+  # Republishes the installers after a change that the paths filter skips (e.g. this workflow itself)
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,7 +30,11 @@ jobs:
         run: |
           for EDITION in ENTERPRISE DEVELOPER; do
             cp -rf "./docs-install.sh" "./docs-${EDITION,,}-install.sh"
-            sed -i "/^PARAMETERS\|^PARAMS=(/s|\(-it\) [^\" ]\+|\1 ${EDITION}|g" "./docs-${EDITION,,}-install.sh"
+            sed -i "/^PARAMETERS\|^PARAMS=(/s|\(-it\) [^\" )]\+|\1 ${EDITION}|g" "./docs-${EDITION,,}-install.sh"
+            # Never publish a wrapper that does not parse or still installs another edition
+            bash -n "./docs-${EDITION,,}-install.sh"
+            grep -qE "^(PARAMETERS|PARAMS)=.*-it ${EDITION}([^A-Za-z_]|$)" "./docs-${EDITION,,}-install.sh" \
+              || { echo "::error::docs-${EDITION,,}-install.sh: the default edition was not set to ${EDITION}"; exit 1; }
           done
 
       - name: Configure AWS Credentials
