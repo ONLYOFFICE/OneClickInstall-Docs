@@ -75,7 +75,11 @@ if [[ "$OSTYPE" == darwin* && "$MACOS_BOOTSTRAP" == "true" ]]; then
         *) GNU_PATHS="$GNU_PATHS$BREW_PREFIX/bin:" ;;
     esac
     export PATH="$GNU_PATHS$PATH"
-    [ "${BASH_VERSINFO[0]}" -ge 4 ] || exec "$BREW_PREFIX/bin/bash" "$0" "$@"
+    if [ "${BASH_VERSINFO[0]}" -lt 4 ]; then
+        # The new bash does not inherit xtrace anyway, and the traced exec line would show the -p and -js values
+        set +x
+        exec "$BREW_PREFIX/bin/bash" "$0" "$@"
+    fi
 fi
 
 DISK_REQUIREMENTS=10240
@@ -135,7 +139,8 @@ require_value() {
 while [ "$1" != "" ]; do
     case $1 in
         -h | "-?" | --help ) ;;
-        -* ) require_value "$1" "$2" ;;
+        # Only whether a value is present goes to the check, a secret value would show in the xtrace output
+        -* ) require_value "$1" "${2:+set}" ;;
     esac
 
     case $1 in
@@ -183,10 +188,16 @@ while [ "$1" != "" ]; do
         ;;
 
         -p | --password )
+            # Both the check and the assignment would print the secret in the xtrace output
+            XTRACE_STATE=""
+            [[ $- == *x* ]] && XTRACE_STATE="on"
+            set +x
             if [ "$2" != "" ]; then
                 PASSWORD=$2
                 shift
             fi
+            if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+            unset XTRACE_STATE
         ;;
 
         -es | --externalserver | --useasexternalserver )
@@ -265,10 +276,16 @@ while [ "$1" != "" ]; do
         ;;
 
         -js | --jwtsecret )
+            # Both the check and the assignment would print the secret in the xtrace output
+            XTRACE_STATE=""
+            [[ $- == *x* ]] && XTRACE_STATE="on"
+            set +x
             if [ "$2" != "" ]; then
                 JWT_SECRET=$2
                 shift
             fi
+            if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+            unset XTRACE_STATE
         ;;
 
         -we | --wopienabled )

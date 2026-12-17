@@ -122,8 +122,14 @@ parse_arguments () {
 }
 
 # Parsed apart, so a flag without its value at the end of PARAMETERS cannot take the first argument as the value
+# Untraced: the calls and the -p/-js branches would print the secrets in the xtrace output
+XTRACE_STATE=""
+[[ $- == *x* ]] && XTRACE_STATE="on"
+set +x
 parse_arguments "${ENV_PARAMS[@]}"
 parse_arguments "$@"
+if [ -n "${XTRACE_STATE}" ]; then set -x; fi
+unset XTRACE_STATE
 
 root_checking () {
 	# Docker Desktop runs per user, root is refused by the macOS block at the top
