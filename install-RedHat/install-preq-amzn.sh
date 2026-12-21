@@ -50,7 +50,7 @@ dnf -y install nano jq policycoreutils-python*
 
 if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
     # setup RabbitMQ repo
-    curl -s https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh | os=el dist=9 bash
+    add_rabbitmq_repo 9 || exit 1
 
     enable_rabbitmq_feature_flags
 
@@ -69,7 +69,7 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         [[ "${ERLANG_LATEST_URL}" == https://github.com/rabbitmq/erlang-rpm/releases/download/* ]] || { echo "Error: no Erlang package for el9 aarch64 was found" >&2; exit 1; }
         dnf install -y "${ERLANG_LATEST_URL}"
     else
-        curl -s https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh | os=el dist=9 bash
+        add_erlang_repo 9 || exit 1
     fi
 
     PSQL_AVAILABLE_VERSION=$(dnf list postgresql\*-server --available 2>/dev/null | awk '/^postgresql[0-9]+-server/ {gsub("postgresql|-server.*","",$1); print $1}' | sort -nr | head -1)
