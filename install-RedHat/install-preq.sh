@@ -95,7 +95,7 @@ install_epel_release || true
 ${package_manager} -y install jq yum-utils policycoreutils-python*
 
 if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
-    # EL9: the packagecloud keys of RabbitMQ and Erlang use SHA-1, so it is allowed only until they are installed and the default policy is restored even on a failure
+    # EL9: the packagecloud key of Erlang uses SHA-1, so it is allowed only until the packages are installed and the default policy is restored even on a failure
     CRYPTO_POLICY_TO_RESTORE=""
     if [ "$REV" = "9" ] && [ "$(update-crypto-policies --show 2>/dev/null)" = "DEFAULT" ]; then
         CRYPTO_POLICY_TO_RESTORE="DEFAULT"
@@ -104,9 +104,8 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
     fi
 
     # setup RabbitMQ repo
-    _rabbit_dist=$( [[ "$REV" == "10" || ( "$REV" == "7" && "$DIST" == "redhat" ) ]] && echo "el" || echo "$DIST" )
     _rabbit_ver=$( [[ "$REV" == "10" ]] && echo "9" || echo "$REV" )
-    curl -s https://packagecloud.io/install/repositories/rabbitmq/rabbitmq-server/script.rpm.sh | os=${_rabbit_dist} dist="${_rabbit_ver}" bash
+    add_rabbitmq_repo "${_rabbit_ver}" || exit 1
 
     if rpm -q rabbitmq-server; then
         if [ "$(repoquery --installed rabbitmq-server --qf '%{ui_from_repo}' | sed 's/@//')" != "$(repoquery rabbitmq-server --qf='%{ui_from_repo}')" ]; then
@@ -135,7 +134,7 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         [[ "${ERLANG_LATEST_URL}" == https://github.com/rabbitmq/erlang-rpm/releases/download/* ]] || { echo "Error: no Erlang package for el${REV} aarch64 was found" >&2; exit 1; }
         ${package_manager} install -y "${ERLANG_LATEST_URL}"
     else
-        curl -s https://packagecloud.io/install/repositories/rabbitmq/erlang/script.rpm.sh | os="${_rabbit_dist}" dist="${_rabbit_ver}" bash
+        add_erlang_repo "${_rabbit_ver}" || exit 1
     fi
 
     ${package_manager} -y install ${REDIS_PACKAGE} postgresql postgresql-server rabbitmq-server
