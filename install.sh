@@ -897,11 +897,8 @@ get_current_image_name () {
         exit 1
     fi
 
-    CONTAINER_IMAGE=$(docker inspect --format='{{.Config.Image}}' $1)
-
-    CONTAINER_IMAGE_PARTS=($(echo $CONTAINER_IMAGE | tr ":" "\n"))
-
-    echo ${CONTAINER_IMAGE_PARTS[0]}
+    # Only the last colon starts the tag, a registry may have a port
+    docker inspect --format='{{.Config.Image}}' "$1" | sed -E 's/:[^:/]+$//'
 }
 
 get_current_image_version () {
@@ -910,11 +907,7 @@ get_current_image_version () {
         exit 1
     fi
 
-    CONTAINER_IMAGE=$(docker inspect --format='{{.Config.Image}}' $1)
-
-    CONTAINER_IMAGE_PARTS=($(echo $CONTAINER_IMAGE | tr ":" "\n"))
-
-    echo ${CONTAINER_IMAGE_PARTS[1]}
+    docker inspect --format='{{.Config.Image}}' "$1" | sed -nE 's/^.+:([^:/]+)$/\1/p'
 }
 
 check_bindings () {
@@ -1000,13 +993,13 @@ install_document_server () {
                 RUN_DOCUMENT_SERVER="false"
                 echo "The latest version of ONLYOFFICE DOCUMENT SERVER is already installed."
                 install_license "$CURRENT_IMAGE_ID" || exit 1
-                docker start ${DOCUMENT_SERVER_ID}
+                docker start ${DOCUMENT_SERVER_ID} || { echo "Failed to start ONLYOFFICE DOCUMENT SERVER" >&2; exit 1; }
             fi
         else
             RUN_DOCUMENT_SERVER="false"
             echo "ONLYOFFICE DOCUMENT SERVER is already installed."
             install_license "$(docker inspect --format='{{.Image}}' "$DOCUMENT_SERVER_ID")" || exit 1
-            docker start ${DOCUMENT_SERVER_ID}
+            docker start ${DOCUMENT_SERVER_ID} || { echo "Failed to start ONLYOFFICE DOCUMENT SERVER" >&2; exit 1; }
         fi
     fi
 
@@ -1064,9 +1057,15 @@ install_document_server () {
 
         args+=("$DOCUMENT_IMAGE_NAME:$DOCUMENT_VERSION")
 
-        install_license "$DOCUMENT_IMAGE_NAME:$DOCUMENT_VERSION" || exit 1
-        docker run --net ${NETWORK} -i -t -d --restart=always "${args[@]}"
+        local RUN_STATUS=0
+        install_license "$DOCUMENT_IMAGE_NAME:$DOCUMENT_VERSION" && docker run --net ${NETWORK} -i -t -d --restart=always "${args[@]}" || RUN_STATUS=$?
         [ -z "$SECRET_ENV_FILE" ] || rm -f "$SECRET_ENV_FILE"
+        if [ "$RUN_STATUS" -ne 0 ]; then
+            # The next run takes a created container for an installed one; one that replaced another (DOCUMENT_SERVER_ID still holds the old ID) stays, as it holds the only copy of the JWT secret
+            [ -n "$DOCUMENT_SERVER_ID" ] || docker rm -f "$DOCUMENT_CONTAINER_NAME" >/dev/null 2>&1
+            echo "Failed to start ONLYOFFICE DOCUMENT SERVER" >&2
+            exit 1
+        fi
 
         DOCUMENT_SERVER_ID=$(get_container_id "$DOCUMENT_CONTAINER_NAME")
 
@@ -1246,15 +1245,32 @@ uninstall () {
     echo -e "\nUninstallation of ONLYOFFICE Docs \e[32mcompleted.\e[0m\n"
 }
 
+# Loads an image archive and prints the name and the version of one image in it. $2 is a part of the expected name, $3 the required tag
+load_image_archive () {
+    local LOAD_OUTPUT IMAGE
+    LOAD_OUTPUT=$(docker load -i "$1") || { echo "Failed to load the image archive $1" >&2; exit 1; }
+    echo "$LOAD_OUTPUT" >&2
+    # The best image is sorted last: the expected name first of all, then the newest release
+    IMAGE=$(sed -n 's/^Loaded image: //p' <<< "$LOAD_OUTPUT" | awk -F: -v name="$2" -v required="${3:-}" '
+        required == "" || $NF == required {
+            version = ($NF ~ /^[0-9]+([.][0-9]+)+$/) ? $NF : 0
+            release = version != 0 && $NF !~ /^99[.]/
+            named = index($0, name) > 0
+            print named, release, version, $0
+        }' | sort -k1,1n -k2,2n -k3,3V | tail -n 1 | cut -d ' ' -f 4)
+    [ -n "$IMAGE" ] || { echo "The image archive $1 holds no image with the tag ${3:-<any>}" >&2; exit 1; }
+    echo "${IMAGE%:*} ${IMAGE##*:}"
+}
+
 pull_document_server () {
     if file_exists "${DOCUMENT_IMAGE_NAME}"; then
-        docker load -i ${DOCUMENT_IMAGE_NAME}
-
-        FILE_NAME=$(basename $DOCUMENT_IMAGE_NAME)
-        TMP_STRING=${FILE_NAME//.tar.gz/ }
-        TMP_ARRAY=(${TMP_STRING//-/ })
-        DOCUMENT_IMAGE_NAME="${TMP_ARRAY[0]}/${TMP_ARRAY[1]}"
-        DOCUMENT_VERSION="${TMP_ARRAY[2]}"
+        LOADED_IMAGE=$(load_image_archive "$DOCUMENT_IMAGE_NAME" documentserver "$DOCUMENT_VERSION") || exit 1
+        read -r DOCUMENT_IMAGE_NAME DOCUMENT_VERSION <<< "$LOADED_IMAGE"
+        # The edition decides which data volumes are mounted, so it follows the loaded image
+        case "$DOCUMENT_IMAGE_NAME" in
+            *-ee ) INSTALLATION_TYPE="ENTERPRISE" ;;
+            *-de ) INSTALLATION_TYPE="DEVELOPER" ;;
+        esac
     else
         if [[ -z ${DOCUMENT_VERSION} ]]; then
             # Install the tools here: an exit inside the command substitution below would be swallowed

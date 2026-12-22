@@ -72,23 +72,64 @@ get_saved_config_value () {
     done
 }
 
+# A host is local when it is empty, a Unix socket path, or resolves to a loopback or local address
+docs_host_is_local () {
+    local ADDRESSES
+    case "${1:-localhost}" in
+        /*|localhost|localhost.*|127.*|::1|0.0.0.0|"$(hostname)"|"$(hostname -f 2>/dev/null)") return 0 ;;
+    esac
+    ADDRESSES=$(getent ahosts "$1" 2>/dev/null | awk '{print $1}' | sort -u)
+    [ -n "${ADDRESSES}" ] || ADDRESSES=$1
+    grep -qE '^(127\.|::1$)' <<< "${ADDRESSES}" && return 0
+    ip -o addr show 2>/dev/null | awk '{split($4, address, "/"); print address[1]}' | grep -qxF -f <(printf '%s\n' "${ADDRESSES}")
+}
+
+# PostgreSQL lowercases the unquoted names it creates, so the names of the Docs database and user are taken from it. DS_DB_FOUND and DS_DB_ROLE are empty when there are none yet
+resolve_docs_db_names () {
+    find_name () { su - postgres -s /bin/bash -c "psql -XtAc \"SELECT $1 FROM $2 WHERE $1 IN ('$3', lower('$3')) ORDER BY $1 = '$3' DESC LIMIT 1\"" || true; }
+    DS_DB_FOUND=$(find_name datname pg_database "${DS_DB_NAME}")
+    DS_DB_ROLE=$(find_name rolname pg_roles "${DS_DB_USER}")
+    # The names on another server are not known here, so they stay as given
+    docs_host_is_local "${DS_DB_HOST:-}" || return 0
+    DS_DB_NAME=${DS_DB_FOUND:-${DS_DB_NAME,,}}
+    DS_DB_USER=${DS_DB_ROLE:-${DS_DB_USER,,}}
+}
+
+# A role without the Docs database is left from an interrupted installation; a superuser or one with objects, grants or memberships is in use, so its password must not change
+check_docs_db_role () {
+    local UNUSED_ROLE
+    [ -n "${DS_DB_ROLE}" ] || return 0
+    UNUSED_ROLE=$(su - postgres -s /bin/bash -c "psql -XtAc \"SELECT 1 FROM pg_roles r WHERE rolname = '${DS_DB_ROLE}' AND NOT rolsuper AND NOT EXISTS (SELECT 1 FROM pg_shdepend WHERE refclassid = 'pg_authid'::regclass AND refobjid = r.oid) AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE r.oid IN (roleid, member))\"")
+    if [ "${UNUSED_ROLE}" != "1" ]; then
+        echo "Error: the PostgreSQL role ${DS_DB_ROLE} is already in use, set DS_DB_USER to another name" >&2
+        exit 1
+    fi
+}
+
 setup_postgres_db () {
-    local SQL_PASSWORD
+    local SQL_PASSWORD ROLE_ACTION=CREATE
     DS_DB_NAME=${DS_DB_NAME:-$DS_COMMON_NAME}
     DS_DB_USER=${DS_DB_USER:-$DS_COMMON_NAME}
 
-    if ! su - postgres -s /bin/bash -c "psql -lqt" | cut -d \| -f 1 | grep -q "${DS_DB_NAME}"; then
+    resolve_docs_db_names
+    if ! docs_host_is_local "${DS_DB_HOST:-}"; then
+        # The password of a database on another server can only be given or saved, the installer cannot set it
+        DS_DB_PWD=${DS_DB_PWD:-$(get_saved_config_value '.services.CoAuthoring.sql.dbPass')}
+        [ -n "${DS_DB_PWD}" ] || { echo "Error: set DS_DB_PWD to the password of the Docs database on ${DS_DB_HOST}" >&2; exit 1; }
+    elif [ -z "${DS_DB_FOUND}" ]; then
         # A new Docs database gets its own password instead of the well-known default
         DS_DB_PWD=${DS_DB_PWD:-$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 24)}
         SQL_PASSWORD=${DS_DB_PWD//"'"/"''"}
-        printf "CREATE USER %s WITH PASSWORD '%s';\nCREATE DATABASE %s OWNER %s;\n" "${DS_DB_USER}" "${SQL_PASSWORD}" "${DS_DB_NAME}" "${DS_DB_USER}" | run_postgres_sql
+        check_docs_db_role
+        [ -z "${DS_DB_ROLE}" ] || ROLE_ACTION=ALTER
+        printf "%s USER \"%s\" WITH LOGIN PASSWORD '%s';\nCREATE DATABASE \"%s\" OWNER \"%s\";\n" "${ROLE_ACTION}" "${DS_DB_USER}" "${SQL_PASSWORD}" "${DS_DB_NAME}" "${DS_DB_USER}" | run_postgres_sql
     elif [ -z "${DS_DB_PWD}" ]; then
         # A kept database keeps the password of the Docs that used it, so reinstalling or switching the edition does not rotate it
         DS_DB_PWD=$(get_saved_config_value '.services.CoAuthoring.sql.dbPass')
         if [ -z "${DS_DB_PWD}" ] || ! PGPASSWORD="${DS_DB_PWD}" psql -h localhost -U "${DS_DB_USER}" -d "${DS_DB_NAME}" -w -c ';' >/dev/null 2>&1; then
             # Nothing else knows the password of a kept database without a working config, so the Docs installed now sets a new one
             DS_DB_PWD=$(tr -dc A-Za-z0-9 < /dev/urandom | head -c 24)
-            printf "ALTER USER %s WITH PASSWORD '%s';\n" "${DS_DB_USER}" "${DS_DB_PWD}" | run_postgres_sql
+            printf "ALTER USER \"%s\" WITH PASSWORD '%s';\n" "${DS_DB_USER}" "${DS_DB_PWD}" | run_postgres_sql
         fi
     fi
 }
