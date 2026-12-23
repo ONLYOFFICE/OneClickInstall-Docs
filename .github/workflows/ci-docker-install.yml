@@ -15,6 +15,8 @@ on:
       - 'docs-install.sh'
       - 'common/logging.sh'
       - '.github/scripts/macos-check/**'
+      - '.github/scripts/wait-container.sh'
+      - 'tests/fake-bin/**'
       - 'tests/smoke/**'
   workflow_dispatch:
 
@@ -27,13 +29,18 @@ concurrency:
 
 jobs:
   Install:
-    name: "Install (${{ matrix.edition }}) [${{ matrix.arch }}]"
+    name: "${{ matrix.scenario }} (${{ matrix.edition }}) [${{ matrix.arch }}]"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
+        # Update starts from the published installer and its images; on master they are the same as the tested ones
+        scenario: ${{ fromJSON(github.ref == 'refs/heads/master' && '["Install"]' || '["Install", "Update"]') }}
         edition: [community, enterprise]
+        exclude:
+          - scenario: Update
+            runner: ubuntu-24.04-arm
         include:
           - runner: ubuntu-latest
             arch: amd
@@ -42,6 +49,8 @@ jobs:
         runner:
           - ubuntu-latest
           - ubuntu-24.04-arm
+    env:
+      container: onlyoffice-document-server
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,10 +76,45 @@ jobs:
           LICENSE_ENTERPRISE: ${{ secrets.LICENSE_ENTERPRISE }}
         run: (umask 077; printf '%s' "$LICENSE_ENTERPRISE" > /tmp/docs-license.lic)
 
+      - name: Prepare the installers
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          installers=(install.sh)
+          if [ "$SCENARIO" = "Update" ]; then
+            curl -fsSL --retry 3 --max-time 60 -o published-install.sh https://download.onlyoffice.com/docs/install.sh
+            installers+=(published-install.sh)
+          fi
+          # GitHub's outbound-proxy holds 127.0.0.2:443 on some runners (actions/runner-images#15496), and install.sh has no option for the HTTPS port
+          port_owner=$(sudo ss -Hltnp 'sport = :443' | tr -s ' ' | paste -sd';')
+          [ -n "$port_owner" ] || exit 0
+          echo "::notice::Port 443 is taken on this runner, HTTPS is installed on port 8443. Owner: ${port_owner}"
+          for installer in "${installers[@]}"; do
+            sed -i 's/PORTS+=(443)/PORTS+=(8443)/g; s/-p 443:443/-p 8443:443/' "$installer"
+            grep -qF 'PORTS+=(8443)' "$installer" && grep -qF -- '-p 8443:443' "$installer" || { echo "::error::The port lines of ${installer} have changed, update the sed of this step"; exit 1; }
+          done
+
+      - name: Install the published version
+        if: matrix.scenario == 'Update'
+        env:
+          EDITION: ${{ matrix.edition }}
+        run: |
+          extra_args="-it $EDITION"
+          [ "$EDITION" != "enterprise" ] || extra_args+=" --licensepath /tmp/docs-license.lic"
+          # Docker finds the login of this runner in its configuration
+          sudo DOCKER_CONFIG="$HOME/.docker" bash -x published-install.sh -skiphc true $extra_args </dev/null
+          bash .github/scripts/wait-container.sh "$container"
+
+          # What the update has to keep
+          docker exec "$container" touch /var/www/onlyoffice/Data/update-marker
+          docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" | grep '^JWT_' | sort > "$RUNNER_TEMP/jwt-before"
+          [ -s "$RUNNER_TEMP/jwt-before" ] || { echo "::error::No JWT settings were found in the container"; exit 1; }
+
       - name: Test Docs Docker scripts
         env:
           DOCKER_AUTH_KEY: ${{ secrets.DOCKER_AUTH_KEY }}
           EDITION: ${{ matrix.edition }}
+          SCENARIO: ${{ matrix.scenario }}
         run: |
           IFS=':' read -r USERNAME OCI_REGISTRY_PASSWORD <<< "$(echo "$DOCKER_AUTH_KEY" | base64 -d)"
           export OCI_REGISTRY_PASSWORD
@@ -81,31 +125,25 @@ jobs:
           esac
           [ "$GITHUB_REF" = "refs/heads/master" ] || image="4testing-${image}"
           extra_args="-it $EDITION -di onlyoffice/${image}"
-          [ "$EDITION" != "enterprise" ] || extra_args+=" --licensepath /tmp/docs-license.lic"
-          # GitHub's outbound-proxy holds 127.0.0.2:443 on some runners (actions/runner-images#15496), and install.sh has no option for the HTTPS port
-          port_owner=$(sudo ss -Hltnp 'sport = :443' | tr -s ' ' | paste -sd';')
-          if [ -n "$port_owner" ]; then
-            echo "::notice::Port 443 is taken on this runner, HTTPS is installed on port 8443. Owner: ${port_owner}"
-            sed -i 's/PORTS+=(443)/PORTS+=(8443)/g; s/-p 443:443/-p 8443:443/' install.sh
-            grep -qF 'PORTS+=(8443)' install.sh && grep -qF -- '-p 8443:443' install.sh || { echo "::error::The port lines of install.sh have changed, update the sed of this step"; exit 1; }
-          fi
+          # The update keeps the license that is already installed
+          case "$SCENARIO/$EDITION" in
+            Update/*)           extra_args+=" --update true" ;;
+            Install/enterprise) extra_args+=" --licensepath /tmp/docs-license.lic" ;;
+          esac
+          echo "image=onlyoffice/${image}" >> "$GITHUB_ENV"
           # The password reaches the installer in its environment, and the installer keeps the registry calls out of the trace
           sudo --preserve-env=OCI_REGISTRY_PASSWORD bash -x install.sh -un "$USERNAME" -skiphc true $extra_args </dev/null
 
       - name: Wait for container to become healthy
+        run: bash .github/scripts/wait-container.sh "$container"
+
+      - name: Verify the update
+        if: matrix.scenario == 'Update'
         run: |
-          container=$(docker ps --all --format "{{.Names}}" | head -n1)
-          echo "container=$container" >> "$GITHUB_ENV"
-
-          timeout 5m bash -c 'while :; do
-            state=$(docker inspect -f "{{.State.Status}}/{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}" "$1")
-            case "$state" in running/starting) sleep 5 ;; running/healthy|running/none) echo "$1 is $state"; exit 0 ;; *) echo "$1 is $state"; exit 1 ;; esac
-          done' -- "$container" \
-            || { echo "::error::$container failed to become healthy"; exit 1; }
-
-          # log tailing is the entrypoint's last step — its start means fonts/static/plugins are done
-          timeout 5m bash -c 'until docker exec "$1" pgrep -f "tail -F" >/dev/null; do sleep 5; done' -- "$container" \
-            || { echo "::error::Timed out waiting for container initialization"; exit 1; }
+          current_image=$(docker inspect -f '{{.Config.Image}}' "$container")
+          [ "${current_image%:*}" = "$image" ] || { echo "::error::The container runs ${current_image} instead of ${image}"; exit 1; }
+          docker exec "$container" test -f /var/www/onlyoffice/Data/update-marker || { echo "::error::The update lost the data"; exit 1; }
+          docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container" | grep '^JWT_' | sort | cmp - "$RUNNER_TEMP/jwt-before" || { echo "::error::The update changed the JWT settings"; exit 1; }
 
       - name: Print logs for crashed container
         if: failure()
@@ -125,7 +163,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: smoke-docker-${{ matrix.edition }}-${{ matrix.arch }}
+          name: smoke-docker-${{ matrix.scenario }}-${{ matrix.edition }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/smoke-artifacts/
           if-no-files-found: ignore
           retention-days: 7

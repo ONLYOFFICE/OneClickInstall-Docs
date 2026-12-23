@@ -1,0 +1,30 @@
+$ install.sh -it community -di <work>/images.tar -skiphc true
+docker network create \
+    --driver bridge \
+    onlyoffice
+docker load \
+    -i <work>/images.tar
+docker run \
+    --net onlyoffice \
+    -i \
+    -t \
+    -d \
+    --restart=always \
+    --name onlyoffice-document-server \
+    --stop-timeout 60 \
+    -p 80:80 \
+    -p 443:443 \
+    -e JWT_ENABLED=true \
+    -e JWT_HEADER=AuthorizationJwt \
+    --env-file <JWT_SECRET=<random 1, 32 characters>> \
+    -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
+    -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
+    -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
+    -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
+    -v /app/onlyoffice/DocumentServer/letsencrypt:/etc/letsencrypt \
+    -v /app/onlyoffice/DocumentServer/db:/var/lib/postgresql \
+    -v /app/onlyoffice/DocumentServer/rabbitmq:/var/lib/rabbitmq \
+    -v /app/onlyoffice/DocumentServer/redis:/var/lib/redis \
+    registry.example.com:5000/onlyoffice/documentserver-ee:10.0.0
+exit code: 0
+

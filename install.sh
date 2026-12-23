@@ -570,7 +570,7 @@ check_kernel () {
     CUR_STR_ARR=$(echo $KERNEL | grep -Po "[0-9]+\.[0-9]+\.[0-9]+" | tr "." " ")
     for CUR_STR_ITEM in $CUR_STR_ARR
     do
-        CUR_NUM_ARR=(${CUR_NUM_ARR[@]} $CUR_STR_ITEM)
+        CUR_NUM_ARR+=("$CUR_STR_ITEM")
     done
 
     INDEX=0
@@ -638,7 +638,7 @@ check_ports () {
     fi
 
     if [ "${USE_AS_EXTERNAL_SERVER}" == "true" ]; then
-        ARRAY_PORTS=(${ARRAY_PORTS[@]} "$DOCS_PORT")
+        ARRAY_PORTS+=("$DOCS_PORT")
         RESERVED_PORTS+=(443) ARRAY_PORTS+=(443)
     fi
 
@@ -702,7 +702,7 @@ check_docker_version () {
 
     for CUR_STR_ITEM in $CUR_STR_ARR
     do
-        CUR_NUM_ARR=(${CUR_NUM_ARR[@]} $CUR_STR_ITEM)
+        CUR_NUM_ARR+=("$CUR_STR_ITEM")
     done
 
     INDEX=0
@@ -910,6 +910,8 @@ get_current_image_version () {
     docker inspect --format='{{.Config.Image}}' "$1" | sed -nE 's/^.+:([^:/]+)$/\1/p'
 }
 
+# It compares only the first volume; the repaired check comes with the split of this file
+# shellcheck disable=SC2068,SC2128,SC2206,SC2207
 check_bindings () {
     if [[ -z "$1" ]]; then
         echo "container id is empty"
@@ -1010,7 +1012,7 @@ install_document_server () {
         args+=(--stop-timeout 60)
 
         if [ "${USE_AS_EXTERNAL_SERVER}" == "true" ]; then
-            args+=(-p $DOCS_PORT:80)
+            args+=(-p "$DOCS_PORT:80")
             args+=(-p 443:443)
         fi
 

@@ -1,0 +1,7 @@
+$ install.sh -it community -dv 10.0.0 -skiphc true -ids pull
+docker network create \
+    --driver bridge \
+    onlyoffice
+docker pull onlyoffice/documentserver:10.0.0
+exit code: 0
+
