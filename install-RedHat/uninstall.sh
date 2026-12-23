@@ -37,6 +37,9 @@
 
 set -e
 
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+
 echo "
 #######################################
 #  UNINSTALL

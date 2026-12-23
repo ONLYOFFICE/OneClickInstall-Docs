@@ -37,6 +37,9 @@
 
 set -e
 
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+
 cat<<EOF
 
 #######################################
@@ -50,29 +53,8 @@ DS_PORT=${DS_PORT:-80}
 if [[ "$DS_PORT" =~ ^0*([1-9][0-9]{0,4})$ ]] && (( 10#${BASH_REMATCH[1]} <= 65535 )); then
     DS_PORT=$((10#${BASH_REMATCH[1]}))
 else
-    echo "Error: invalid TCP port '$DS_PORT'. Expected a number between 1 and 65535." >&2
-    return 1
+    die "invalid TCP port '$DS_PORT'. Expected a number between 1 and 65535."
 fi
-
-# Prints the installed package matching a name or glob on DEB, or a name or provided capability on RPM
-dependency_installed() {
-    local MATCHED
-    if command -v dpkg-query >/dev/null 2>&1; then
-        MATCHED=$(dpkg-query -W -f='${Package} ${db:Status-Status}\n' "$1" 2>/dev/null | awk '$2 == "installed" { print $1; exit }')
-    else
-        MATCHED=$(rpm -q --whatprovides --qf '%{NAME}\n' "$1" 2>/dev/null) || return 1
-        MATCHED=${MATCHED%%$'\n'*}
-    fi
-    [ -n "${MATCHED}" ] && echo "${MATCHED}"
-}
-
-package_installed() {
-    if command -v dpkg-query >/dev/null 2>&1; then
-        [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
-    else
-        rpm -q "$1" >/dev/null 2>&1
-    fi
-}
 
 RESERVED_PORTS=(8000)
 [ "$INSTALLATION_TYPE" = COMMUNITY ] || RESERVED_PORTS+=(5432 5672 6379)
@@ -109,33 +91,17 @@ done
 
 if [ "$INSTALLATION_TYPE" != COMMUNITY ]; then
     # The PostgreSQL server package is named differently on DEB and RPM distros.
-    if command -v dpkg-query >/dev/null 2>&1; then
-        add_dependency_port 5432 postgresql 'postgresql-[0-9]*'
-    else
+    if is_rpm_host; then
         add_dependency_port 5432 postgresql-server
+    else
+        add_dependency_port 5432 postgresql 'postgresql-[0-9]*'
     fi
     add_dependency_port 5672 rabbitmq-server
     add_dependency_port 6379 redis-server "${REDIS_PACKAGE:-redis}"
 fi
 
-if ! command -v ss >/dev/null 2>&1; then
-    if command -v dpkg-query >/dev/null 2>&1; then
-        apt-get install -yq iproute2 || return 1
-    else
-        ${package_manager} -y install iproute || return 1
-    fi
-fi
-
-LISTENERS=$(ss -H -lnt) || { echo "Error: could not read listening TCP ports with ss." >&2; return 1; }
-USED_PORTS=$(awk -v ports="${PORTS[*]}" '
-    BEGIN { count = split(ports, required, " ") }
-    $1 == "LISTEN" { sub(/^.*:/, "", $4); busy[$4] = 1 }
-    END {
-        for (i = 1; i <= count; i++)
-            if (required[i] in busy) { printf "%s%s", separator, required[i]; separator = ", " }
-    }
-' <<< "$LISTENERS") || return 1
-
+install_ss
+USED_PORTS=$(get_used_ports "${PORTS[@]}")
 if [ -n "$USED_PORTS" ]; then
     echo "The following TCP ports are already in use: $USED_PORTS" >&2
     return 1

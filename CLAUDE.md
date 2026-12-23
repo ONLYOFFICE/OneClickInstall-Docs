@@ -15,17 +15,20 @@ install-Debian.sh     — Debian/Ubuntu package installer wrapper
 install-RedHat.sh     — RHEL/CentOS/Amazon package installer wrapper
 common/               — Shared helpers (sourced locally or downloaded like the other parts)
   check-ports.sh      — DEB/RPM port and dependency checks
+  lib.sh              — Errors, validation, random strings, installed packages, hardware and port checks
+  deb.sh, rpm.sh      — apt and debconf helpers; repositories, pinned keys and PostgreSQL authentication on RPM
+  docs-db.sh          — PostgreSQL database and user of Docs, values saved in local.json
   logging.sh          — Compacted OneClick*.log for docs-install.sh (bash 3.2 compatible)
 install-Debian/       — Debian-specific scripts
   install-preq.sh     — Prerequisites
   install-app.sh      — App installation (APT)
-  tools.sh            — Utility functions
+  tools.sh            — Hardware, architecture and OS checks, nginx helpers
   uninstall.sh        — Uninstall
 install-RedHat/       — RedHat-specific scripts
   install-preq.sh     — Prerequisites (standard)
   install-preq-amzn.sh — Prerequisites (Amazon Linux)
   install-app.sh      — App installation (YUM/DNF)
-  tools.sh            — Utility functions
+  tools.sh            — Hardware and architecture checks, OS detection
   uninstall.sh        — Uninstall
 tests/vagrant/        — Vagrant multi-OS test infrastructure
 tests/arm/            — ARM64 CI: Debian/CentOS Stream systemd-nspawn guests on arm64 runners
@@ -88,6 +91,8 @@ Supported OS: RHEL 8/9, CentOS 8-10 Stream, Amazon Linux 2023, Debian 11-13, Ubu
 - `docs-install.sh` detects OS and routes to Docker or package installer
 - `install.sh` handles full Docker lifecycle: pull, configure, run; `--update true` always re-pulls the tag and recreates the container when the image ID changed, so images republished under the same tag are picked up
 - `install-Debian/` and `install-RedHat/` mirror each other in structure
+- The entry scripts load every part with `load_part` (local with `--localscripts true`, otherwise downloaded); set a variable for other parts with a plain assignment (`export` for child processes), `declare` would keep it inside the function
+- `common/lib.sh`, `deb.sh`, `rpm.sh`, `docs-db.sh` and `logging.sh` are the same in OneClickInstall-Workspace and DocSpace-buildtools (apart from the license header): change all the copies
 - Hardware checks (code): 2 CPU cores, 10 GB disk, 4 GB RAM in Docker mode (2 GB in package mode); README documents 40 GB disk and 4 GB swap, which the scripts do not check
 - Three editions: Community, Enterprise, Developer
 - JWT auto-generation if secret not provided

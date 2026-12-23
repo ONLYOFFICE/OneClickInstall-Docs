@@ -45,24 +45,24 @@ cat<<EOF
 
 EOF
 
-apt-get -y update --allow-releaseinfo-change -o DPkg::Lock::Timeout=60
-apt-get install -yq -o DPkg::Lock::Timeout=60 locales dirmngr curl jq
+# install-Debian.sh has just updated the package index and installed dirmngr
+apt_get install -yq locales curl jq
 
 locale-gen en_US.UTF-8
 
 # setup msttcorefonts
-echo ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true | debconf-set-selections
+set_debconf ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true
 
 #add nginx repo
-curl -fsSL https://nginx.org/keys/nginx_signing.key | gpg --batch --yes --dearmor -o /usr/share/keyrings/nginx.gpg
+install_repo_key https://nginx.org/keys/nginx_signing.key /usr/share/keyrings/nginx.gpg
 echo "deb [signed-by=/usr/share/keyrings/nginx.gpg] https://nginx.org/packages/$DIST/ $DISTRIB_CODENAME nginx" | tee /etc/apt/sources.list.d/nginx.list
 prepare_nginx_install
 
 [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && _ee_pkgs="redis-server postgresql rabbitmq-server" || _ee_pkgs=
 
-apt-get -y update --allow-releaseinfo-change -o DPkg::Lock::Timeout=60
-[ -z "$NGINX_PKG" ] || apt-get install -yq -o DPkg::Lock::Timeout=60 "${NGINX_INSTALL_OPTS[@]}" "$NGINX_PKG"
-[ -z "$_ee_pkgs" ] || apt-get install -yq -o DPkg::Lock::Timeout=60 ${_ee_pkgs}
+apt_get -y update --allow-releaseinfo-change
+[ -z "$NGINX_PKG" ] || apt_get install -yq "${NGINX_INSTALL_OPTS[@]}" "$NGINX_PKG"
+[ -z "$_ee_pkgs" ] || apt_get install -yq ${_ee_pkgs}
 
 finish_nginx_install
 
@@ -73,5 +73,5 @@ fi
 
 # Name the service that failed to start and where to look, instead of a bare systemctl error
 for SVC in ${_ee_pkgs}; do
-    systemctl enable --now "$SVC" || { echo "Failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}" >&2; exit 1; }
+    systemctl enable --now "$SVC" || die "failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}"
 done

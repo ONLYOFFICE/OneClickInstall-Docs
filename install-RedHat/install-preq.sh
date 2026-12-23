@@ -71,14 +71,11 @@ install_epel_release () {
         8) EPEL_KEY_FINGERPRINT="94E279EB8D8F25B21810ADF121EA45AB2F86D6A1" ;;
         9) EPEL_KEY_FINGERPRINT="FF8AD1344597106ECE813B918A3872BF3228467C" ;;
         10) EPEL_KEY_FINGERPRINT="7D8D15CBFC4E62688591FB2633D98517E37ED158" ;;
-        *) echo "Warning: no EPEL key is known for release ${REV}, EPEL is not added" >&2; return 1 ;;
+        *) warn "no EPEL key is known for release ${REV}, EPEL is not added"; return 1 ;;
     esac
-    # Minimal EL10 images ship no gpg, which reads the key fingerprint below; check it again in case the package gives no gpg command
-    { command -v gpg >/dev/null 2>&1 || { ${package_manager} -y install gnupg2 && command -v gpg >/dev/null 2>&1; }; } || { echo "Error: gpg is required to verify the EPEL key and could not be installed" >&2; return 1; }
     EPEL_DIR=$(mktemp -d) || return 1
-    # A private GNUPGHOME keeps the key check from creating a keyring of root; the rpm of EL7 reports a verified signature as "pgp md5 OK"
-    if curl -fsSL --retry 3 "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-${REV}" -o "${EPEL_DIR}/RPM-GPG-KEY-EPEL" &&
-       [ "$(GNUPGHOME="${EPEL_DIR}" gpg --with-colons --with-fingerprint "${EPEL_DIR}/RPM-GPG-KEY-EPEL" 2>/dev/null | awk -F: '$1 == "fpr" {print $10; exit}')" = "${EPEL_KEY_FINGERPRINT}" ] &&
+    # The rpm of EL7 reports a verified signature as "pgp md5 OK"
+    if save_pinned_key "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-${REV}" "${EPEL_KEY_FINGERPRINT}" "${EPEL_DIR}/RPM-GPG-KEY-EPEL" &&
        rpm --import "${EPEL_DIR}/RPM-GPG-KEY-EPEL" &&
        curl -fsSL --retry 3 "https://dl.fedoraproject.org/pub/epel/epel-release-latest-${REV}.noarch.rpm" -o "${EPEL_DIR}/epel-release.rpm" &&
        rpmkeys --checksig "${EPEL_DIR}/epel-release.rpm" | grep -qE 'signatures OK|pgp md5 OK' &&
@@ -87,7 +84,7 @@ install_epel_release () {
         return 0
     fi
     rm -rf "${EPEL_DIR}"
-    echo "Warning: the EPEL release package could not be verified and installed" >&2
+    warn "the EPEL release package could not be verified and installed"
     return 1
 }
 
@@ -96,8 +93,7 @@ ${package_manager} -y install jq yum-utils policycoreutils-python*
 
 if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
     # setup RabbitMQ repo
-    _rabbit_ver=$( [[ "$REV" == "10" ]] && echo "9" || echo "$REV" )
-    add_rabbitmq_repo "${_rabbit_ver}" || exit 1
+    add_rabbitmq_repo "${REV}" || exit 1
 
     if rpm -q rabbitmq-server; then
         if [ "$(repoquery --installed rabbitmq-server --qf '%{ui_from_repo}' | sed 's/@//')" != "$(repoquery rabbitmq-server --qf='%{ui_from_repo}')" ]; then
@@ -111,23 +107,7 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
 
     enable_rabbitmq_feature_flags
 
-    # setup Erlang repo
-    if [[ "$(uname -m)" =~ (arm|aarch) ]]; then
-        ERLANG_MAJOR=$(repoquery --disablerepo='*' --enablerepo='rabbitmq_rabbitmq-server' --latest-limit=1 --requires rabbitmq-server | sed -n 's/^erlang >= \([0-9][0-9]*\)\..*/\1/p' | head -n1)
-        [[ -n "${ERLANG_MAJOR}" ]] || { echo "Error: the Erlang version required by rabbitmq-server could not be determined" >&2; exit 1; }
-        # The default page holds only 30 releases, too few to reach the last aarch64 build of an older Erlang major
-        # The release list is several MB: keep it in a file so that an xtrace log does not print it
-        ERLANG_RELEASES_FILE=$(mktemp) || { echo "Error: a temporary file for the Erlang release list could not be created" >&2; exit 1; }
-        curl -fsS --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100" -o "${ERLANG_RELEASES_FILE}" || { rm -f "${ERLANG_RELEASES_FILE}"; echo "Error: the Erlang release list could not be downloaded from the GitHub API" >&2; exit 1; }
-        ERLANG_LATEST_URL=$(jq -r --arg rev "$REV" --arg major "${ERLANG_MAJOR}" \
-            '.[] | .assets[]? | select(.name | test("^erlang-" + $major + "\\.[0-9.]+-1\\.el" + $rev + "\\.aarch64\\.rpm$")) | .browser_download_url' "${ERLANG_RELEASES_FILE}" | head -n1)
-        rm -f "${ERLANG_RELEASES_FILE}"
-        # An empty or unexpected result must not reach dnf, which would install whatever it was given
-        [[ "${ERLANG_LATEST_URL}" == https://github.com/rabbitmq/erlang-rpm/releases/download/* ]] || { echo "Error: no Erlang package for el${REV} aarch64 was found" >&2; exit 1; }
-        ${package_manager} install -y "${ERLANG_LATEST_URL}"
-    else
-        add_erlang_repo "${_rabbit_ver}" || exit 1
-    fi
+    setup_erlang "${REV}"
 
     ${package_manager} -y install ${REDIS_PACKAGE} postgresql postgresql-server rabbitmq-server
 
@@ -141,16 +121,15 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
         sed "/host\s*all\s*all\s*127\.0\.0\.1\/32\s*ident$/s|ident$|md5|" -i /var/lib/pgsql/data/pg_hba.conf
         sed "/host\s*all\s*all\s*::1\/128\s*ident$/s|ident$|md5|" -i /var/lib/pgsql/data/pg_hba.conf
     else
-        sed -E -i "s/(host\s+(all|replication)\s+all\s+(127\.0\.0\.1\/32|\:\:1\/128)\s+)(ident|trust|md5)/\1scram-sha-256/" /var/lib/pgsql/data/pg_hba.conf
-        sed -i "s/^#\?password_encryption = .*/password_encryption = 'scram-sha-256'/" /var/lib/pgsql/data/postgresql.conf
+        configure_postgres_auth
     fi
 
     # Name the service that failed to start and where to look, instead of a bare systemctl error
     for SVC in ${REDIS_PACKAGE} rabbitmq-server postgresql; do
-        systemctl enable --now "$SVC" || { echo "Failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}" >&2; exit 1; }
+        systemctl enable --now "$SVC" || die "failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}"
     done
     # A PostgreSQL that was already running applies the scram-sha-256 rules above only after a reload
-    systemctl reload postgresql || echo "Warning: could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql" >&2
+    systemctl reload postgresql || warn "could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql"
 fi
 
 # The packages above may have upgraded OpenSSL past the installed OpenSSH; repair it before anything else can fail

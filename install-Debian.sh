@@ -43,111 +43,28 @@ RES_APP_INSTALLED="is already installed"
 RES_INSTALL_SUCCESS="Thank you for installing ONLYOFFICE Docs."
 RES_QUESTIONS="In case you have any questions contact us via http://support.onlyoffice.com or visit our forum at http://community.onlyoffice.com"
 
-require_value() {
-    [ -n "${2-}" ] && return 0
-    case "$1" in
-        --packagepath | --licensepath ) echo "Error: ${1} requires a file path" >&2 ;;
-        * ) echo "Error: Missing value for ${1}" >&2 ;;
-    esac
-    exit 1
-}
-
 while [ "$1" != "" ]; do
     case $1 in
-        -h | "-?" | --help ) ;;
-        -* ) require_value "$1" "$2" ;;
+        -h | '-?' | --help ) ;;
+        # Only whether a value is present goes to the check, a secret value would show in the xtrace output
+        -* ) [ -n "${2:+set}" ] || { echo "Error: Missing value for ${1%%=*}" >&2; exit 1; } ;;
     esac
 
     case $1 in
-
-        -it | --installationtype | --installation_type )
-            if [ "$2" != "" ]; then
-                INSTALLATION_TYPE=$(echo "$2" | awk '{print toupper($0)}')
-                shift
-            fi
-        ;;
-
-        -skiphc | --skiphardwarecheck )
-            if [ "$2" != "" ]; then
-                SKIP_HARDWARE_CHECK=$2
-                shift
-            fi
-        ;;
-
-        -u | --update )
-            if [ "$2" != "" ]; then
-                UPDATE=$2
-                shift
-            fi
-        ;;
-
-        -uni | --uninstall )
-            if [ "$2" != "" ]; then
-                UNINSTALL=$2
-                shift
-            fi
-        ;;
-
-        -je | --jwtenabled )
-            if [ "$2" != "" ]; then
-                DS_JWT_ENABLED=$2
-                shift
-            fi
-        ;;
-
-        -jh | --jwtheader )
-            if [ "$2" != "" ]; then
-                DS_JWT_HEADER=$2
-                shift
-            fi
-        ;;
-
-        -js | --jwtsecret )
-            if [ "$2" != "" ]; then
-                DS_JWT_SECRET=$2
-                shift
-            fi
-        ;;
-
-        -we | --wopienabled )
-            if [ "$2" != "" ]; then
-                WOPI_ENABLED=$2
-                shift
-            fi
-        ;;
-
-        -gb | --gitbranch )
-            if [ "$2" != "" ]; then
-                GIT_BRANCH=$2
-                shift
-            fi
-        ;;
-
-        -ls | --localscripts )
-            if [ "$2" != "" ]; then
-                LOCAL_SCRIPTS=$2
-                shift
-            fi
-        ;;
-
-        -dp | --docsport )
-            if [ "$2" != "" ]; then
-                DS_PORT=$2
-                shift
-            fi
-        ;;
-
-        --packagepath )
-            DS_PACKAGE_PATH=$2
-            shift
-        ;;
-
-        --licensepath )
-            DS_LICENSE_PATH=$2
-            shift
-        ;;
-
-        '-?' | -h | --help )
+        -it | --installationtype | --installation_type ) INSTALLATION_TYPE=${2^^}; shift ;;
+        -skiphc | --skiphardwarecheck ) SKIP_HARDWARE_CHECK=$2; shift ;;
+        -u | --update ) UPDATE=$2; shift ;;
+        -uni | --uninstall ) UNINSTALL=$2; shift ;;
+        -je | --jwtenabled ) DS_JWT_ENABLED=$2; shift ;;
+        -jh | --jwtheader ) DS_JWT_HEADER=$2; shift ;;
+        -js | --jwtsecret ) DS_JWT_SECRET=$2; shift ;;
+        -we | --wopienabled ) WOPI_ENABLED=$2; shift ;;
+        -gb | --gitbranch ) GIT_BRANCH=$2; shift ;;
+        -ls | --localscripts ) LOCAL_SCRIPTS=$2; shift ;;
+        -dp | --docsport ) DS_PORT=$2; shift ;;
+        --packagepath ) DS_PACKAGE_PATH=$2; shift ;;
+        --licensepath ) DS_LICENSE_PATH=$2; shift ;;
+        -h | '-?' | --help )
             echo "  Usage $0 [PARAMETER] [[PARAMETER], ...]"
             echo "    Parameters:"
             echo "      -it, --installationtype           installation type (COMMUNITY|ENTERPRISE|DEVELOPER)"
@@ -166,14 +83,13 @@ while [ "$1" != "" ]; do
             echo
             exit 0
         ;;
-
+        # An unknown parameter becomes an error in the next release
+        -*=* ) echo "Warning: unknown parameter ${1%%=*} is ignored" >&2 ;;
+        # Its value is skipped too, or a secret that starts with - would be printed as one more parameter. The name of the next parameter is not a value
+        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in [!-]* | *[!a-z_?-]* ) shift ;; esac ;;
     esac
     shift
 done
-
-if [ -z "${INSTALLATION_TYPE}" ]; then
-    INSTALLATION_TYPE=${INSTALLATION_TYPE:-ENTERPRISE}
-fi
 
 # docs-install.sh passes the secret in the environment, the command line parameter still wins; it stays out of the xtrace output
 XTRACE_STATE=""
@@ -183,116 +99,86 @@ DS_JWT_SECRET=${DS_JWT_SECRET:-${OCI_JWT_SECRET:-}}
 if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 unset OCI_JWT_SECRET XTRACE_STATE
 
-if [ -z "${UPDATE}" ]; then
-    UPDATE="false"
-fi
+INSTALLATION_TYPE="${INSTALLATION_TYPE:-ENTERPRISE}"
+UPDATE="${UPDATE:-false}"
+SKIP_HARDWARE_CHECK="${SKIP_HARDWARE_CHECK:-false}"
+LOCAL_SCRIPTS="${LOCAL_SCRIPTS:-false}"
 
-if [ -z "${SKIP_HARDWARE_CHECK}" ]; then
-    SKIP_HARDWARE_CHECK="false"
-fi
+DOWNLOAD_URL_PREFIX="https://download.onlyoffice.com/docs"
+[ -n "${GIT_BRANCH}" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}"
 
-if [ -z "${LOCAL_SCRIPTS}" ]; then
-    LOCAL_SCRIPTS="false"
-fi
+# Sources a part of the installer. Exits itself on errors: a call inside || or an if condition would switch off set -e for the whole part
+load_part() {
+    local PART_BODY
 
-validate_bool() {
-    case "$2" in
-        true | false ) ;;
-        * ) echo "Error: Invalid ${1} '${2}'. Valid values: true, false." >&2; exit 1 ;;
-    esac
+    if [ "${LOCAL_SCRIPTS}" = "true" ]; then
+        source "$1"
+        return 0
+    fi
+    PART_BODY=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
+    [ -n "${PART_BODY}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
+    bash -n <<< "${PART_BODY}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
+    source <(printf '%s\n' "${PART_BODY}")
 }
 
-case "${INSTALLATION_TYPE}" in
-    COMMUNITY | ENTERPRISE | DEVELOPER ) ;;
-    * ) echo "Error: Invalid --installationtype '${INSTALLATION_TYPE}'. Valid values: COMMUNITY, ENTERPRISE, DEVELOPER." >&2; exit 1 ;;
-esac
-
-validate_bool --update "$UPDATE"
-validate_bool --skiphardwarecheck "$SKIP_HARDWARE_CHECK"
-validate_bool --localscripts "$LOCAL_SCRIPTS"
-[ -n "$UNINSTALL" ] && validate_bool --uninstall "$UNINSTALL"
-[ -n "$DS_JWT_ENABLED" ] && validate_bool --jwtenabled "$DS_JWT_ENABLED"
-[ -n "$WOPI_ENABLED" ] && validate_bool --wopienabled "$WOPI_ENABLED"
-
-if [ -n "${DS_PACKAGE_PATH}" ]; then
-    [ -f "${DS_PACKAGE_PATH}" ] || { echo "Error: package not found: ${DS_PACKAGE_PATH}" >&2; exit 1; }
-    [[ "${DS_PACKAGE_PATH}" = *.deb ]] || { echo "Error: expected a .deb package: ${DS_PACKAGE_PATH}" >&2; exit 1; }
-    DS_PACKAGE_PATH=$(readlink -f "${DS_PACKAGE_PATH}")
-fi
-
-[ -z "${DS_LICENSE_PATH:-}" ] || [ -f "$DS_LICENSE_PATH" ] || { echo "Error: license file not found: $DS_LICENSE_PATH" >&2; exit 1; }
 # Suppress interactive apt/needrestart prompts during automated installs
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 
-# Pause apt auto-updates and running jobs to avoid dpkg lock contention; only timers that were
-# actually active get restarted by the EXIT trap, so a host with auto-updates disabled stays that way.
-APT_UNITS_TO_RESTORE=()
-for _apt_unit in apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service; do
-    systemctl is-active --quiet "${_apt_unit}" && APT_UNITS_TO_RESTORE+=("${_apt_unit}")
-done
-systemctl stop apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service >/dev/null 2>&1 || true
-trap '[ ${#APT_UNITS_TO_RESTORE[@]} -eq 0 ] || systemctl start "${APT_UNITS_TO_RESTORE[@]}" >/dev/null 2>&1 || true' EXIT
-
-if [ $(dpkg-query -W -f='${Status}' curl 2>/dev/null | grep -c "ok installed") -eq 0 ]; then
-    apt-get install -yq -o DPkg::Lock::Timeout=60 curl
+# The parts of the installer and the repository key are downloaded with curl
+if ! command -v curl >/dev/null 2>&1; then
+    # The timeout does not cover the lock of the package lists, which apt-daily can hold on a new host
+    until apt-get -y update --allow-releaseinfo-change; do
+        [ "${SECONDS}" -lt 60 ] || { echo "Error: the package lists could not be updated" >&2; exit 1; }
+        sleep 5
+    done
+    apt-get -o DPkg::Lock::Timeout=60 install -yq curl
 fi
 
-DOWNLOAD_BASE_URL="https://download.onlyoffice.com/docs"
-[ -n "${GIT_BRANCH}" ] && DOWNLOAD_BASE_URL="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}"
+load_part common/lib.sh
+load_part common/deb.sh
 
-# Downloads a script into REMOTE_SCRIPT and exits on errors; the caller sources it, because a source inside a function makes its declare variables local
-fetch_remote_script() {
-    REMOTE_SCRIPT=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_BASE_URL}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
-    [ -n "${REMOTE_SCRIPT}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
-    bash -n <<< "${REMOTE_SCRIPT}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
-}
+validate_choice --installationtype "${INSTALLATION_TYPE}" COMMUNITY ENTERPRISE DEVELOPER
+validate_bool --update "${UPDATE}"
+validate_bool --uninstall "${UNINSTALL:-false}"
+validate_bool --skiphardwarecheck "${SKIP_HARDWARE_CHECK}"
+validate_bool --localscripts "${LOCAL_SCRIPTS}"
+validate_bool --jwtenabled "${DS_JWT_ENABLED:-true}"
+validate_bool --wopienabled "${WOPI_ENABLED:-false}"
+
+if [ -n "${DS_PACKAGE_PATH}" ]; then
+    [ -f "${DS_PACKAGE_PATH}" ] || die "package not found: ${DS_PACKAGE_PATH}"
+    [[ "${DS_PACKAGE_PATH}" = *.deb ]] || die "expected a .deb package: ${DS_PACKAGE_PATH}"
+    DS_PACKAGE_PATH=$(readlink -f "${DS_PACKAGE_PATH}")
+fi
+[ -z "${DS_LICENSE_PATH}" ] || [ -f "${DS_LICENSE_PATH}" ] || die "license file not found: ${DS_LICENSE_PATH}"
 
 if [ "${UNINSTALL}" = "true" ]; then
-    if [ "${LOCAL_SCRIPTS}" == "true" ]; then
-        source install-Debian/uninstall.sh
-    else
-        fetch_remote_script install-Debian/uninstall.sh
-        source <(printf '%s\n' "${REMOTE_SCRIPT}")
-    fi
+    trap resume_apt_timers EXIT
+    pause_apt_timers
+    load_part install-Debian/uninstall.sh
     exit 0
 fi
 
-if fuser /var/lib/dpkg/lock-frontend &>/dev/null; then
-    echo "Waiting for /var/lib/dpkg/lock-frontend to be released (up to 60 seconds)..."
-    # stopping the units above doesn't guarantee the lock is released immediately - fall through to
-    # apt-get's own DPkg::Lock::Timeout below instead of failing the whole script on a slow release
-    timeout 60 bash -c 'while fuser /var/lib/dpkg/lock-frontend &>/dev/null; do sleep 1; done' || true
-fi
+# Check hardware, architecture and OS support before the host is modified
+load_part install-Debian/tools.sh
 
-apt-get -y update --allow-releaseinfo-change -o DPkg::Lock::Timeout=60
-apt-get install -yq -o DPkg::Lock::Timeout=60 sudo dirmngr
+trap resume_apt_timers EXIT
+pause_apt_timers
+wait_for_dpkg_lock
+
+apt_get -y update --allow-releaseinfo-change
+apt_get install -yq sudo dirmngr
 
 # add onlyoffice repo
 echo "deb [signed-by=/usr/share/keyrings/onlyoffice.gpg] https://download.onlyoffice.com/repo/debian squeeze main" | tee /etc/apt/sources.list.d/onlyoffice.list
-curl -fsSL https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE | gpg --batch --yes --dearmor -o /usr/share/keyrings/onlyoffice.gpg
+install_repo_key https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE /usr/share/keyrings/onlyoffice.gpg
 
-declare -x LANG="en_US.UTF-8"
-declare -x LANGUAGE="en_US:en"
-declare -x LC_ALL="en_US.UTF-8"
+export LANG="en_US.UTF-8" LANGUAGE="en_US:en" LC_ALL="en_US.UTF-8"
 
-if [ "${LOCAL_SCRIPTS}" == "true" ]; then
-    source install-Debian/tools.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/common/check-ports.sh"
-else
-    fetch_remote_script install-Debian/tools.sh
-    source <(printf '%s\n' "${REMOTE_SCRIPT}")
-    fetch_remote_script common/check-ports.sh
-    source <(printf '%s\n' "${REMOTE_SCRIPT}")
-fi
-[ "$DOCUMENT_SERVER_INSTALLED" != true ] || [ "$UPDATE" = true ] || exit 0
+load_part common/check-ports.sh
+[ "${DOCUMENT_SERVER_INSTALLED}" != "true" ] || [ "${UPDATE}" = "true" ] || exit 0
 
-if [ "${LOCAL_SCRIPTS}" == "true" ]; then
-    source install-Debian/install-preq.sh
-    source install-Debian/install-app.sh
-else
-    fetch_remote_script install-Debian/install-preq.sh
-    source <(printf '%s\n' "${REMOTE_SCRIPT}")
-    fetch_remote_script install-Debian/install-app.sh
-    source <(printf '%s\n' "${REMOTE_SCRIPT}")
-fi
+load_part common/docs-db.sh
+load_part install-Debian/install-preq.sh
+load_part install-Debian/install-app.sh

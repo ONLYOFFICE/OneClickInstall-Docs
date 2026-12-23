@@ -54,26 +54,9 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
 
     enable_rabbitmq_feature_flags
 
-    # setup Erlang repo
-    if [[ "$(uname -m)" =~ (arm|aarch) ]]; then
-        ERLANG_MAJOR=$(dnf repoquery --disablerepo='*' --enablerepo='rabbitmq_rabbitmq-server' --latest-limit=1 --requires rabbitmq-server | sed -n 's/^erlang >= \([0-9][0-9]*\)\..*/\1/p' | head -n1)
-        [[ -n "${ERLANG_MAJOR}" ]] || { echo "Error: the Erlang version required by rabbitmq-server could not be determined" >&2; exit 1; }
-        # The default page holds only 30 releases, too few to reach the last aarch64 build of an older Erlang major
-        # The release list is several MB: keep it in a file so that an xtrace log does not print it
-        ERLANG_RELEASES_FILE=$(mktemp) || { echo "Error: a temporary file for the Erlang release list could not be created" >&2; exit 1; }
-        curl -fsS --retry 3 --connect-timeout 30 --speed-limit 1024 --speed-time 60 "https://api.github.com/repos/rabbitmq/erlang-rpm/releases?per_page=100" -o "${ERLANG_RELEASES_FILE}" || { rm -f "${ERLANG_RELEASES_FILE}"; echo "Error: the Erlang release list could not be downloaded from the GitHub API" >&2; exit 1; }
-        ERLANG_LATEST_URL=$(jq -r --arg major "${ERLANG_MAJOR}" \
-            '.[] | .assets[]? | select(.name | test("^erlang-" + $major + "\\.[0-9.]+-1\\.el9\\.aarch64\\.rpm$")) | .browser_download_url' "${ERLANG_RELEASES_FILE}" | head -n1)
-        rm -f "${ERLANG_RELEASES_FILE}"
-        # An empty or unexpected result must not reach dnf, which would install whatever it was given
-        [[ "${ERLANG_LATEST_URL}" == https://github.com/rabbitmq/erlang-rpm/releases/download/* ]] || { echo "Error: no Erlang package for el9 aarch64 was found" >&2; exit 1; }
-        dnf install -y "${ERLANG_LATEST_URL}"
-    else
-        add_erlang_repo 9 || exit 1
-    fi
+    setup_erlang 9
 
     PSQL_AVAILABLE_VERSION=$(dnf list postgresql\*-server --available 2>/dev/null | awk '/^postgresql[0-9]+-server/ {gsub("postgresql|-server.*","",$1); print $1}' | sort -nr | head -1)
-    PSQL_AVAILABLE_VERSION=${PSQL_AVAILABLE_VERSION:-""}
 
     dnf -y install valkey \
                    postgresql${PSQL_AVAILABLE_VERSION} \
@@ -85,15 +68,14 @@ if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
 
     # configure PostgreSQL
     postgresql-setup initdb || true
-    sed -E -i "s/(host\s+(all|replication)\s+all\s+(127\.0\.0\.1\/32|\:\:1\/128)\s+)(ident|trust|md5)/\1scram-sha-256/" /var/lib/pgsql/data/pg_hba.conf
-    sed -i "s/^#\?password_encryption = .*/password_encryption = 'scram-sha-256'/" /var/lib/pgsql/data/postgresql.conf
+    configure_postgres_auth
 
     # Name the service that failed to start and where to look, instead of a bare systemctl error
     for SVC in valkey rabbitmq-server postgresql; do
-        systemctl enable --now "$SVC" || { echo "Failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}" >&2; exit 1; }
+        systemctl enable --now "$SVC" || die "failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}"
     done
     # A PostgreSQL that was already running applies the scram-sha-256 rules above only after a reload
-    systemctl reload postgresql || echo "Warning: could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql" >&2
+    systemctl reload postgresql || warn "could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql"
 fi
 
 # The packages above may have upgraded OpenSSL past the installed OpenSSH; repair it before anything else can fail

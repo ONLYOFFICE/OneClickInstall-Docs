@@ -37,6 +37,9 @@
 
 set -e
 
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
+
 echo "
 #######################################
 #  UNINSTALL
@@ -46,20 +49,21 @@ echo "
 read -r -p "Uninstall all dependencies (PostgreSQL, RabbitMQ, Redis and others)? (y/N): " DEP_CHOICE
 DEP_CHOICE=${DEP_CHOICE,,}
 
-DOCS_PACKAGE=$(dpkg-query -W -f='${Package}\n' | grep -E '^onlyoffice-documentserver(-ee|-de)?$' | head -n 1 || true)
+# All of them: after a change of the edition the package of the old one is still listed with its config files
+mapfile -t DOCS_PACKAGES < <(dpkg-query -W -f='${Package}\n' | grep -E '^onlyoffice-documentserver(-ee|-de)?$' || true)
 
 if [[ "$DEP_CHOICE" =~ ^(y|yes)$ ]]; then
     mapfile -t DEP_PACKAGES < <(dpkg-query -W -f='${Package}\n' | grep -E '^(redis-server|rabbitmq-server|postgresql|postgresql-[0-9]+(-.*)?)$' || true)
 fi
 
-[ -n "$DOCS_PACKAGE" ] && apt-get purge -yq -o DPkg::Lock::Timeout=60 "$DOCS_PACKAGE"
+[ ${#DOCS_PACKAGES[@]} -gt 0 ] && apt_get purge -yq "${DOCS_PACKAGES[@]}"
 
 if [[ "$DEP_CHOICE" =~ ^(y|yes)$ ]]; then
     for svc in redis-server rabbitmq-server postgresql; do
         systemctl stop "$svc" >/dev/null 2>&1 || true
     done
-    [ ${#DEP_PACKAGES[@]} -gt 0 ] && apt-get remove -yq -o DPkg::Lock::Timeout=60 "${DEP_PACKAGES[@]}"
-    apt-get autoremove -yq -o DPkg::Lock::Timeout=60
+    [ ${#DEP_PACKAGES[@]} -gt 0 ] && apt_get remove -yq "${DEP_PACKAGES[@]}"
+    apt_get autoremove -yq
     apt-get clean
 fi
 

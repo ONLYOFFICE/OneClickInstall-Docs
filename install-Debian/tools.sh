@@ -37,44 +37,8 @@
 
 set -e
 
-command_exists() { type "$1" &>/dev/null; }
-
-check_hardware () {
-    DISK_REQUIREMENTS=10240
-    MEMORY_REQUIREMENTS=2048
-    CORE_REQUIREMENTS=2
-
-    AVAILABLE_DISK_SPACE=$(df -Pm / | awk 'NR == 2 { print $4 }')
-    TOTAL_MEMORY=$(free --mega | awk '/^Mem:/ { print $2 }')
-    CPU_CORES_NUMBER=$(nproc --all)
-
-    REQUIREMENTS_NOT_MET=""
-
-    if [ "${AVAILABLE_DISK_SPACE}" -lt ${DISK_REQUIREMENTS} ]; then
-        REQUIREMENTS_NOT_MET="${REQUIREMENTS_NOT_MET}\n  - at least $DISK_REQUIREMENTS MB of free HDD space (available: ${AVAILABLE_DISK_SPACE} MB)"
-    fi
-
-    if [ "${TOTAL_MEMORY}" -lt ${MEMORY_REQUIREMENTS} ]; then
-        REQUIREMENTS_NOT_MET="${REQUIREMENTS_NOT_MET}\n  - at least $MEMORY_REQUIREMENTS MB of RAM (available: ${TOTAL_MEMORY} MB)"
-    fi
-
-    if [ "${CPU_CORES_NUMBER}" -lt ${CORE_REQUIREMENTS} ]; then
-        REQUIREMENTS_NOT_MET="${REQUIREMENTS_NOT_MET}\n  - a CPU with at least $CORE_REQUIREMENTS cores (available: ${CPU_CORES_NUMBER})"
-    fi
-
-    if [ -n "${REQUIREMENTS_NOT_MET}" ]; then
-        printf "Minimal requirements are not met, your system needs:%b\n\n" "${REQUIREMENTS_NOT_MET}"
-
-        # Without a terminal there is nobody to ask
-        if [ ! -t 0 ]; then
-            echo "To skip this check, use the --skiphardwarecheck true parameter"
-            exit 1
-        fi
-
-        read -r -p "Continue installation anyway? (y/N): " CONTINUE_CHOICE
-        [[ "${CONTINUE_CHOICE,,}" =~ ^(y|yes)$ ]] || exit 1
-    fi
-}
+# The entry scripts of earlier releases do not load the shared helpers
+declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
 # Sets NGINX_PKG and NGINX_INSTALL_OPTS: an installed nginx is kept only if it satisfies the Docs package (nginx-extras, or nginx 1.22+), as apt would swap an older one for nginx.org and leave it stopped
 prepare_nginx_install () {
@@ -118,7 +82,7 @@ finish_nginx_install () {
     # The old file may load modules of the removed nginx: if nginx -t rejects it, nginx.org's file is used
     if [ -f /etc/nginx/nginx.conf.dpkg-dist ] && ! nginx -t >/dev/null 2>&1; then
         mv -f /etc/nginx/nginx.conf.dpkg-dist /etc/nginx/nginx.conf
-        echo "Warning: nginx -t fails with the old nginx.conf, so nginx.org's is used; the old one is kept in ${old_conf}" >&2
+        warn "nginx -t fails with the old nginx.conf, so nginx.org's is used; the old one is kept in ${old_conf}"
     elif [ -n "$NGINX_CONF_BACKUP" ]; then
         rm -f "$NGINX_CONF_BACKUP"
     fi
@@ -128,13 +92,11 @@ finish_nginx_install () {
     fi
     # An nginx started during the swap would still run nginx.org's files; install-app.sh reloads it only for port 80
     if systemctl is-active --quiet nginx; then
-        systemctl reload nginx || echo "Warning: nginx reload failed, see: systemctl status nginx; journalctl -u nginx" >&2
+        systemctl reload nginx || warn "nginx reload failed, see: systemctl status nginx; journalctl -u nginx"
     fi
 }
 
-if [ "$SKIP_HARDWARE_CHECK" != "true" ]; then
-    check_hardware
-fi
+check_hardware 10240 2048 2
 
 ARCH="$(dpkg --print-architecture)"
 if [[ "$ARCH" != "amd64" && "$ARCH" != "arm64" ]]; then
@@ -147,7 +109,7 @@ DISTRIB_CODENAME='bullseye'
 if [ -f /etc/lsb-release ]; then
     DIST=$(grep '^DISTRIB_ID=' /etc/lsb-release | awk -F= '{print $2}')
     DISTRIB_CODENAME=$(grep '^DISTRIB_CODENAME=' /etc/lsb-release | awk -F= '{print $2}')
-elif [ -f /etc/lsb_release ] || command_exists lsb_release; then
+elif [ -f /etc/lsb_release ] || command -v lsb_release >/dev/null 2>&1; then
     DIST=$(lsb_release -a 2>&1 | awk -F ":" '/Distributor ID:/ {print $2}' | xargs)
     DISTRIB_CODENAME=$(lsb_release -a 2>&1 | awk -F ":" '/Codename:/ {print $2}' | xargs)
 elif [ -f /etc/os-release ]; then

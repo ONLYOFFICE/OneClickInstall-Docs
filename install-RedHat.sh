@@ -45,7 +45,6 @@ RES_APP_INSTALLED="is already installed"
 RES_INSTALL_SUCCESS="Thank you for installing ONLYOFFICE Docs."
 RES_QUESTIONS="In case you have any questions contact us via http://support.onlyoffice.com or visit our forum at http://community.onlyoffice.com"
 
-
 res_rabbitmq_update () {
     RES_RABBITMQ_VERSION="You have an old version of RabbitMQ installed. The update will cause the RabbitMQ database to be deleted."
     RES_RABBITMQ_REMINDER="If you use the database only in the ONLYOFFICE configuration, then the update will be safe for you."
@@ -54,111 +53,28 @@ res_rabbitmq_update () {
     RES_CHOICE="Please, enter Y or N"
 }
 
-require_value() {
-    [ -n "${2-}" ] && return 0
-    case "$1" in
-        --packagepath | --licensepath ) echo "Error: ${1} requires a file path" >&2 ;;
-        * ) echo "Error: Missing value for ${1}" >&2 ;;
-    esac
-    exit 1
-}
-
 while [ "$1" != "" ]; do
     case $1 in
-        -h | "-?" | --help ) ;;
-        -* ) require_value "$1" "$2" ;;
+        -h | '-?' | --help ) ;;
+        # Only whether a value is present goes to the check, a secret value would show in the xtrace output
+        -* ) [ -n "${2:+set}" ] || { echo "Error: Missing value for ${1%%=*}" >&2; exit 1; } ;;
     esac
 
     case $1 in
-
-        -it | --installationtype | --installation_type )
-            if [ "$2" != "" ]; then
-                INSTALLATION_TYPE=$(echo "$2" | awk '{print toupper($0)}')
-                shift
-            fi
-        ;;
-
-        -skiphc | --skiphardwarecheck )
-            if [ "$2" != "" ]; then
-                SKIP_HARDWARE_CHECK=$2
-                shift
-            fi
-        ;;
-
-        -u | --update )
-            if [ "$2" != "" ]; then
-                UPDATE=$2
-                shift
-            fi
-        ;;
-
-        -uni | --uninstall )
-            if [ "$2" != "" ]; then
-                UNINSTALL=$2
-                shift
-            fi
-        ;;
-
-        -je | --jwtenabled )
-            if [ "$2" != "" ]; then
-                JWT_ENABLED=$2
-                shift
-            fi
-        ;;
-
-        -jh | --jwtheader )
-            if [ "$2" != "" ]; then
-                JWT_HEADER=$2
-                shift
-            fi
-        ;;
-
-        -js | --jwtsecret )
-            if [ "$2" != "" ]; then
-                JWT_SECRET=$2
-                shift
-            fi
-        ;;
-
-        -we | --wopienabled )
-            if [ "$2" != "" ]; then
-                WOPI_ENABLED=$2
-                shift
-            fi
-        ;;
-
-        -gb | --gitbranch )
-            if [ "$2" != "" ]; then
-                GIT_BRANCH=$2
-                shift
-            fi
-        ;;
-
-        -ls | --localscripts )
-            if [ "$2" != "" ]; then
-                LOCAL_SCRIPTS=$2
-                shift
-            fi
-        ;;
-
-        -dp | --docsport )
-            if [ "$2" != "" ]; then
-                DS_PORT=$2
-                shift
-            fi
-        ;;
-
-        --packagepath )
-            DS_PACKAGE_PATH=$2
-            shift
-        ;;
-
-        --licensepath )
-            DS_LICENSE_PATH=$2
-            shift
-        ;;
-
-        '-?' | -h | --help )
+        -it | --installationtype | --installation_type ) INSTALLATION_TYPE=${2^^}; shift ;;
+        -skiphc | --skiphardwarecheck ) SKIP_HARDWARE_CHECK=$2; shift ;;
+        -u | --update ) UPDATE=$2; shift ;;
+        -uni | --uninstall ) UNINSTALL=$2; shift ;;
+        -je | --jwtenabled ) JWT_ENABLED=$2; shift ;;
+        -jh | --jwtheader ) JWT_HEADER=$2; shift ;;
+        -js | --jwtsecret ) JWT_SECRET=$2; shift ;;
+        -we | --wopienabled ) WOPI_ENABLED=$2; shift ;;
+        -gb | --gitbranch ) GIT_BRANCH=$2; shift ;;
+        -ls | --localscripts ) LOCAL_SCRIPTS=$2; shift ;;
+        -dp | --docsport ) DS_PORT=$2; shift ;;
+        --packagepath ) DS_PACKAGE_PATH=$2; shift ;;
+        --licensepath ) DS_LICENSE_PATH=$2; shift ;;
+        -h | '-?' | --help )
             echo "  Usage $0 [PARAMETER] [[PARAMETER], ...]"
             echo "    Parameters:"
             echo "      -it, --installationtype           installation type (COMMUNITY|ENTERPRISE|DEVELOPER)"
@@ -177,14 +93,13 @@ while [ "$1" != "" ]; do
             echo
             exit 0
         ;;
-
+        # An unknown parameter becomes an error in the next release
+        -*=* ) echo "Warning: unknown parameter ${1%%=*} is ignored" >&2 ;;
+        # Its value is skipped too, or a secret that starts with - would be printed as one more parameter. The name of the next parameter is not a value
+        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in [!-]* | *[!a-z_?-]* ) shift ;; esac ;;
     esac
     shift
 done
-
-if [ -z "${INSTALLATION_TYPE}" ]; then
-    INSTALLATION_TYPE=${INSTALLATION_TYPE:-ENTERPRISE}
-fi
 
 # docs-install.sh passes the secret in the environment, the command line parameter still wins; it stays out of the xtrace output
 XTRACE_STATE=""
@@ -194,69 +109,56 @@ JWT_SECRET=${JWT_SECRET:-${OCI_JWT_SECRET:-}}
 if [ -n "${XTRACE_STATE}" ]; then set -x; fi
 unset OCI_JWT_SECRET XTRACE_STATE
 
-if [ -z "${UPDATE}" ]; then
-    UPDATE="false"
-fi
+INSTALLATION_TYPE="${INSTALLATION_TYPE:-ENTERPRISE}"
+UPDATE="${UPDATE:-false}"
+SKIP_HARDWARE_CHECK="${SKIP_HARDWARE_CHECK:-false}"
+LOCAL_SCRIPTS="${LOCAL_SCRIPTS:-false}"
 
-if [ -z "${SKIP_HARDWARE_CHECK}" ]; then
-    SKIP_HARDWARE_CHECK="false"
-fi
+DOWNLOAD_URL_PREFIX="https://download.onlyoffice.com/docs"
+[ -n "${GIT_BRANCH}" ] && DOWNLOAD_URL_PREFIX="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}"
 
-if [ -z "${LOCAL_SCRIPTS}" ]; then
-    LOCAL_SCRIPTS="false"
-fi
+# Sources a part of the installer. Exits itself on errors: a call inside || or an if condition would switch off set -e for the whole part
+load_part() {
+    local PART_BODY
 
-validate_bool() {
-    case "$2" in
-        true | false ) ;;
-        * ) echo "Error: Invalid ${1} '${2}'. Valid values: true, false." >&2; exit 1 ;;
-    esac
+    if [ "${LOCAL_SCRIPTS}" = "true" ]; then
+        source "$1"
+        return 0
+    fi
+    PART_BODY=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_URL_PREFIX}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
+    [ -n "${PART_BODY}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
+    bash -n <<< "${PART_BODY}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
+    source <(printf '%s\n' "${PART_BODY}")
 }
 
-case "${INSTALLATION_TYPE}" in
-    COMMUNITY | ENTERPRISE | DEVELOPER ) ;;
-    * ) echo "Error: Invalid --installationtype '${INSTALLATION_TYPE}'. Valid values: COMMUNITY, ENTERPRISE, DEVELOPER." >&2; exit 1 ;;
-esac
+load_part common/lib.sh
 
-validate_bool --update "$UPDATE"
-validate_bool --skiphardwarecheck "$SKIP_HARDWARE_CHECK"
-validate_bool --localscripts "$LOCAL_SCRIPTS"
-[ -n "$UNINSTALL" ] && validate_bool --uninstall "$UNINSTALL"
-[ -n "$JWT_ENABLED" ] && validate_bool --jwtenabled "$JWT_ENABLED"
-[ -n "$WOPI_ENABLED" ] && validate_bool --wopienabled "$WOPI_ENABLED"
+validate_choice --installationtype "${INSTALLATION_TYPE}" COMMUNITY ENTERPRISE DEVELOPER
+validate_bool --update "${UPDATE}"
+validate_bool --uninstall "${UNINSTALL:-false}"
+validate_bool --skiphardwarecheck "${SKIP_HARDWARE_CHECK}"
+validate_bool --localscripts "${LOCAL_SCRIPTS}"
+validate_bool --jwtenabled "${JWT_ENABLED:-true}"
+validate_bool --wopienabled "${WOPI_ENABLED:-false}"
 
 if [ -n "${DS_PACKAGE_PATH}" ]; then
-    [ -f "${DS_PACKAGE_PATH}" ] || { echo "Error: package not found: ${DS_PACKAGE_PATH}" >&2; exit 1; }
-    [[ "${DS_PACKAGE_PATH}" = *.rpm ]] || { echo "Error: expected an .rpm package: ${DS_PACKAGE_PATH}" >&2; exit 1; }
+    [ -f "${DS_PACKAGE_PATH}" ] || die "package not found: ${DS_PACKAGE_PATH}"
+    [[ "${DS_PACKAGE_PATH}" = *.rpm ]] || die "expected an .rpm package: ${DS_PACKAGE_PATH}"
     DS_PACKAGE_PATH=$(readlink -f "${DS_PACKAGE_PATH}")
 fi
-
-[ -z "${DS_LICENSE_PATH:-}" ] || [ -f "$DS_LICENSE_PATH" ] || { echo "Error: license file not found: $DS_LICENSE_PATH" >&2; exit 1; }
-
-DOWNLOAD_BASE_URL="https://download.onlyoffice.com/docs"
-[ -n "${GIT_BRANCH}" ] && DOWNLOAD_BASE_URL="https://raw.githubusercontent.com/ONLYOFFICE/OneClickInstall-Docs/${GIT_BRANCH}"
-
-# Downloads a script into REMOTE_SCRIPT and exits on errors; the caller sources it, because a source inside a function makes its declare variables local
-fetch_remote_script() {
-    REMOTE_SCRIPT=$(curl -fsSL --retry 3 --retry-delay 2 "${DOWNLOAD_BASE_URL}/$1") || { echo "Error: failed to download $1" >&2; exit 1; }
-    [ -n "${REMOTE_SCRIPT}" ] || { echo "Error: downloaded $1 is empty" >&2; exit 1; }
-    bash -n <<< "${REMOTE_SCRIPT}" || { echo "Error: downloaded $1 is not a valid script" >&2; exit 1; }
-}
+[ -z "${DS_LICENSE_PATH}" ] || [ -f "${DS_LICENSE_PATH}" ] || die "license file not found: ${DS_LICENSE_PATH}"
 
 if [ "${UNINSTALL}" = "true" ]; then
-    if [ "${LOCAL_SCRIPTS}" == "true" ]; then
-        source install-RedHat/uninstall.sh
-    else
-        fetch_remote_script install-RedHat/uninstall.sh
-        source <(printf '%s\n' "${REMOTE_SCRIPT}")
-    fi
+    load_part install-RedHat/uninstall.sh
     exit 0
 fi
 
-if [ -z "${DS_PACKAGE_PATH:-}" ] && grep -qE 'release 7([.]|[[:space:]]|$)' /etc/redhat-release 2>/dev/null; then
-    echo "EL7 requires a compatible package built on request. Contact support and install it with --packagepath." >&2
-    exit 1
+if [ -z "${DS_PACKAGE_PATH}" ] && grep -qE 'release 7([.]|[[:space:]]|$)' /etc/redhat-release 2>/dev/null; then
+    die "EL7 requires a compatible package built on request. Contact support and install it with --packagepath."
 fi
+
+# Check hardware and architecture before the host is modified
+load_part install-RedHat/tools.sh
 
 cat > /etc/yum.repos.d/onlyoffice.repo <<END
 [onlyoffice]
@@ -267,26 +169,14 @@ gpgkey=https://download.onlyoffice.com/GPG-KEY-ONLYOFFICE
 enabled=1
 END
 
-if [ "$LOCAL_SCRIPTS" == "true" ]; then
-    source install-RedHat/tools.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/common/check-ports.sh"
-else
-    fetch_remote_script install-RedHat/tools.sh
-    source <(printf '%s\n' "${REMOTE_SCRIPT}")
-    fetch_remote_script common/check-ports.sh
-    source <(printf '%s\n' "${REMOTE_SCRIPT}")
-fi
-[ "$DOCUMENT_SERVER_INSTALLED" != true ] || [ "$UPDATE" = true ] || exit 0
+load_part common/check-ports.sh
+[ "${DOCUMENT_SERVER_INSTALLED}" != "true" ] || [ "${UPDATE}" = "true" ] || exit 0
 
-# Not an && || list: set -e is off for everything sourced inside one
-PREQ_SCRIPT="install-RedHat/install-preq.sh"
-[ ! -f /etc/amazon-linux-release ] || PREQ_SCRIPT="install-RedHat/install-preq-amzn.sh"
-if [ "$LOCAL_SCRIPTS" == "true" ]; then
-    source "${PREQ_SCRIPT}"
-    source install-RedHat/install-app.sh
+load_part common/docs-db.sh
+load_part common/rpm.sh
+if [ -f /etc/amazon-linux-release ]; then
+    load_part install-RedHat/install-preq-amzn.sh
 else
-    fetch_remote_script "${PREQ_SCRIPT}"
-    source <(printf '%s\n' "${REMOTE_SCRIPT}")
-    fetch_remote_script install-RedHat/install-app.sh
-    source <(printf '%s\n' "${REMOTE_SCRIPT}")
+    load_part install-RedHat/install-preq.sh
 fi
+load_part install-RedHat/install-app.sh

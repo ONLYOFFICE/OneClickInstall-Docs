@@ -197,6 +197,9 @@ if [ "$LOCAL_SCRIPTS" != "true" ]; then
     curl -fsSL --retry 3 -O "${DOWNLOAD_URL_PREFIX}/${SCRIPT}" || { echo "Error: failed to download ${SCRIPT}" >&2; exit 1; }
 fi
 
+# The values of these parameters are masked in the log
+LOG_SECRET_PARAMETERS="-p --password -js --jwtsecret"
+
 # The log is optional: when the logging helpers cannot be loaded, the installation runs without it
 if [ "$ENABLE_LOGGING" = "true" ]; then
     LOGGING_SCRIPT="common/logging.sh"
