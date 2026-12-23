@@ -83,7 +83,7 @@ expect_log "network create"
 expect_log "pull onlyoffice/documentserver:9.1.0"
 expect_log "-p 80:80"
 expect_log "-v ${SCENARIO_HOME}/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data"
-for DIRECTORY in data logs fonts forgotten; do
+for DIRECTORY in data logs fonts forgotten letsencrypt; do
     [ -d "${SCENARIO_HOME}/onlyoffice/DocumentServer/${DIRECTORY}" ] || fail "no ~/onlyoffice/DocumentServer/${DIRECTORY}"
 done
 # 32 random characters, made by get_random_str with the GNU tr, passed in an env file instead of the command line

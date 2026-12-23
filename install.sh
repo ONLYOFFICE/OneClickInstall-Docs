@@ -837,7 +837,7 @@ docker_login () {
 }
 
 make_directories () {
-    mkdir -p "$BASE_DIR/DocumentServer/data/certs" "$BASE_DIR/DocumentServer/logs" "$BASE_DIR/DocumentServer/fonts" "$BASE_DIR/DocumentServer/forgotten" || { echo "Failed to create directories in $BASE_DIR"; exit 1; }
+    mkdir -p "$BASE_DIR/DocumentServer/data/certs" "$BASE_DIR/DocumentServer/logs" "$BASE_DIR/DocumentServer/fonts" "$BASE_DIR/DocumentServer/forgotten" "$BASE_DIR/DocumentServer/letsencrypt" || { echo "Failed to create directories in $BASE_DIR"; exit 1; }
 }
 
 # Prints a quoted curl config line, so a credential reaches curl on stdin instead of its command line
@@ -980,9 +980,9 @@ install_document_server () {
                     WOPI_ENABLED="${WOPI_ENABLED:-$PARAMETER_VALUE}"
                 fi
 
-                # Community does not use PostgreSQL, RabbitMQ and Redis since 10.0, but older images still declare their volumes
+                # Community does not use PostgreSQL, RabbitMQ and Redis since 10.0, but older images still declare their volumes; earlier versions of this script did not mount /etc/letsencrypt, a new certificate is requested then
                 _embedded_bindings=",/var/lib/postgresql,/var/lib/rabbitmq,/var/lib/redis"
-                check_bindings $DOCUMENT_SERVER_ID "/etc/$PRODUCT,/var/lib/$PRODUCT,/usr/share/fonts/truetype/custom${_embedded_bindings}";
+                check_bindings $DOCUMENT_SERVER_ID "/etc/$PRODUCT,/etc/letsencrypt,/var/lib/$PRODUCT,/usr/share/fonts/truetype/custom${_embedded_bindings}";
                 if docker exec ${DOCUMENT_CONTAINER_NAME} test -x /usr/bin/documentserver-prepare4shutdown; then
                     docker exec ${DOCUMENT_CONTAINER_NAME} /usr/bin/documentserver-prepare4shutdown
                 else
@@ -1043,6 +1043,10 @@ install_document_server () {
         args+=(-v "$BASE_DIR/DocumentServer/logs:/var/log/$PRODUCT")
         args+=(-v "$BASE_DIR/DocumentServer/fonts:/usr/share/fonts/truetype/custom")
         args+=(-v "$BASE_DIR/DocumentServer/forgotten:/var/lib/$PRODUCT/documentserver/App_Data/cache/files/forgotten")
+        # Keeps the issued certificate; nginx is not reloaded after the renewal of one from Docs before 10.0, so that one must not outlive its container
+        if [ "$(printf '%s\n' 10 "$DOCUMENT_VERSION" | sort -V | head -n 1)" = "10" ]; then
+            args+=(-v "$BASE_DIR/DocumentServer/letsencrypt:/etc/letsencrypt")
+        fi
 
         if [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && is_macos; then
             # PostgreSQL and RabbitMQ need real file ownership, which Docker Desktop bind mounts do not provide
