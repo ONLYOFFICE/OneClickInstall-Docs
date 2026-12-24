@@ -37,46 +37,31 @@
 
 set -e
 
-cat<<EOF
-
-#######################################
-#  INSTALL PREREQUISITES
-#######################################
-
-EOF
-
-dnf clean all
-dnf -y install nano jq policycoreutils-python*
-
-if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
-    # setup RabbitMQ repo
+# Installs what the Enterprise and Developer editions need in addition
+install_servers() {
+    local POSTGRES_VERSION
     add_rabbitmq_repo 9 || exit 1
-
     enable_rabbitmq_feature_flags
-
     setup_erlang 9
 
-    PSQL_AVAILABLE_VERSION=$(dnf list postgresql\*-server --available 2>/dev/null | awk '/^postgresql[0-9]+-server/ {gsub("postgresql|-server.*","",$1); print $1}' | sort -nr | head -1)
+    # The package names hold the major release, the newest one is taken
+    POSTGRES_VERSION=$(dnf list postgresql\*-server --available 2>/dev/null | awk '/^postgresql[0-9]+-server/ {gsub("postgresql|-server.*","",$1); print $1}' | sort -nr | head -1)
+    dnf -y install valkey "postgresql${POSTGRES_VERSION}" "postgresql${POSTGRES_VERSION}-server" rabbitmq-server
 
-    dnf -y install valkey \
-                   postgresql${PSQL_AVAILABLE_VERSION} \
-                   postgresql${PSQL_AVAILABLE_VERSION}-server \
-                   rabbitmq-server
-
-    # configure Valkey
-    [ -e "/etc/valkey.conf" ] && sed -E -i "s_^bind.*_bind 127.0.0.1_; /^save\s[0-9]+/d" "/etc/valkey.conf"
-
-    # configure PostgreSQL
+    configure_redis valkey /etc/valkey.conf /etc/valkey/valkey.conf
     postgresql-setup initdb || true
     configure_postgres_auth
 
-    # Name the service that failed to start and where to look, instead of a bare systemctl error
-    for SVC in valkey rabbitmq-server postgresql; do
-        systemctl enable --now "$SVC" || die "failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}"
-    done
-    # A PostgreSQL that was already running applies the scram-sha-256 rules above only after a reload
-    systemctl reload postgresql || warn "could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql"
-fi
+    start_services valkey rabbitmq-server postgresql
+    # A PostgreSQL that was already running applies the rules above only after a reload
+    reload_postgresql
+}
+
+print_title "INSTALL PREREQUISITES"
+
+dnf clean all
+dnf -y install nano jq policycoreutils-python*
+[ "$INSTALLATION_TYPE" = "COMMUNITY" ] || install_servers
 
 # The packages above may have upgraded OpenSSL past the installed OpenSSH; repair it before anything else can fail
 repair_openssh_after_openssl_upgrade

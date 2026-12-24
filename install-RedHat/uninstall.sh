@@ -40,16 +40,12 @@ set -e
 # The entry scripts of earlier releases do not load the shared helpers
 declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-echo "
-#######################################
-#  UNINSTALL
-#######################################
-"
+print_title "UNINSTALL"
 
 read -r -p "Uninstall all dependencies (PostgreSQL, RabbitMQ, Redis and others)? (y/N): " DEP_CHOICE
 DEP_CHOICE=${DEP_CHOICE,,}
 
-DOCS_PACKAGE=$(rpm -qa --qf '%{NAME}\n' | grep -E '^onlyoffice-documentserver(-ee|-de)?$' | head -n 1 || true)
+DOCS_PACKAGE=$(installed_docs_package) || true
 
 if [[ "$DEP_CHOICE" =~ ^(y|yes)$ ]]; then
     mapfile -t DEP_PACKAGES < <(rpm -qa --qf '%{NAME}\n' | grep -E '^(rabbitmq-server|redis|valkey|postgresql([0-9]+)?|postgresql([0-9]+)?-server)$' || true)

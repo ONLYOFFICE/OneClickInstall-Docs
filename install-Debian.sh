@@ -86,7 +86,7 @@ while [ "$1" != "" ]; do
         # An unknown parameter becomes an error in the next release
         -*=* ) echo "Warning: unknown parameter ${1%%=*} is ignored" >&2 ;;
         # Its value is skipped too, or a secret that starts with - would be printed as one more parameter. The name of the next parameter is not a value
-        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in [!-]* | *[!a-z_?-]* ) shift ;; esac ;;
+        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in '-?' ) ;; [!-]* | *[!a-z_-]* ) shift ;; esac ;;
     esac
     shift
 done

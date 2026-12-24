@@ -99,42 +99,18 @@ finish_nginx_install () {
 check_hardware 10240 2048 2
 
 ARCH="$(dpkg --print-architecture)"
-if [[ "$ARCH" != "amd64" && "$ARCH" != "arm64" ]]; then
-    echo "ONLYOFFICE Docs doesn't support architecture '$ARCH'"
-    exit 1
-fi
+[[ "$ARCH" =~ ^(amd64|arm64)$ ]] || die "ONLYOFFICE Docs doesn't support architecture '$ARCH'"
 
-DIST='Debian'
-DISTRIB_CODENAME='bullseye'
-if [ -f /etc/lsb-release ]; then
-    DIST=$(grep '^DISTRIB_ID=' /etc/lsb-release | awk -F= '{print $2}')
-    DISTRIB_CODENAME=$(grep '^DISTRIB_CODENAME=' /etc/lsb-release | awk -F= '{print $2}')
-elif [ -f /etc/lsb_release ] || command -v lsb_release >/dev/null 2>&1; then
-    DIST=$(lsb_release -a 2>&1 | awk -F ":" '/Distributor ID:/ {print $2}' | xargs)
-    DISTRIB_CODENAME=$(lsb_release -a 2>&1 | awk -F ":" '/Codename:/ {print $2}' | xargs)
-elif [ -f /etc/os-release ]; then
-    DISTRIB_CODENAME=$(grep "VERSION=" /etc/os-release | awk -F= '{print $2}' | sed 's/["0-9()]//g' | tr -d '[:space:]')
-fi
-
+detect_debian_release
 if grep -qi "openkylin" /etc/os-release; then
-    DIST="Debian"
+    # openKylin has its own names and release numbers and uses the packages for Debian 11
+    DIST="debian"
+    REV="11"
     DISTRIB_CODENAME="bullseye"
 fi
 
-DIST=$(echo "$DIST" | tr '[:upper:]' '[:lower:]' | xargs)
-DISTRIB_CODENAME=$(echo "$DISTRIB_CODENAME" | tr '[:upper:]' '[:lower:]' | xargs)
-
-if [ "$ARCH" = "arm64" ] && [[ "$DIST" != "ubuntu" && "$DIST" != "debian" ]]; then
-    echo "ONLYOFFICE Docs on architecture '$ARCH' is supported only on Debian and Ubuntu (detected '${DIST}'). Please use a Docker installation."
-    exit 1
+if [ "$ARCH" = "arm64" ] && [[ ! "$DIST" =~ ^(ubuntu|debian)$ ]]; then
+    die "ONLYOFFICE Docs on architecture '$ARCH' is supported only on Debian and Ubuntu (detected '${DIST}'). Please use a Docker installation."
 fi
 
-# openKylin reports its own version numbers, so the end-of-life check does not apply to it.
-OS_VERSION_MAJOR=$( . /etc/os-release 2>/dev/null; echo "${VERSION_ID%%.*}" ) || true
-if [[ "$OS_VERSION_MAJOR" =~ ^[0-9]+$ ]] && ! grep -qi "openkylin" /etc/os-release; then
-    if [[ ( "$DIST" == "ubuntu" && "$OS_VERSION_MAJOR" -lt 20 ) || ( "$DIST" == "debian" && "$OS_VERSION_MAJOR" -lt 11 ) ]]; then
-        echo "Your ${DIST} ${OS_VERSION_MAJOR} operating system has reached the end of its service life."
-        echo "Please consider upgrading your operating system or using a Docker installation."
-        exit 1
-    fi
-fi
+check_debian_release 20 11

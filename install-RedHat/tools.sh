@@ -43,32 +43,7 @@ declare -F die >/dev/null || { echo "Error: a new version of the installer was r
 check_hardware 10240 2048 2
 
 ARCH="$(rpm --eval '%{_arch}')"
-if [[ "$ARCH" != "x86_64" && "$ARCH" != "aarch64" ]]; then
-    echo "ONLYOFFICE Docs doesn't support architecture '$ARCH'"
-    exit 1
-fi
-
-read_rabbitmq_update () {
-    # A closed stdin would repeat the question forever
-    read -r -p "$RES_CHOICE_RABBITMQ " CHOICE_INSTALLATION || [ -n "$CHOICE_INSTALLATION" ] || { echo; die "no answer on stdin to the RabbitMQ question"; }
-    case "$CHOICE_INSTALLATION" in
-        y|Y )
-            # Stop the broker before wiping its data: a running node writes to mnesia on shutdown, and the node is named after the host, not localhost
-            systemctl stop rabbitmq-server || true
-            ${package_manager} -y remove rabbitmq-server 'erlang*'
-            rm -rf /var/lib/rabbitmq/mnesia
-        ;;
-
-        n|N )
-            rm -f /etc/yum.repos.d/rabbitmq_*
-        ;;
-
-        * )
-            echo "$RES_CHOICE"
-            read_rabbitmq_update
-        ;;
-    esac
-}
+[[ "$ARCH" =~ ^(x86_64|aarch64)$ ]] || die "ONLYOFFICE Docs doesn't support architecture '$ARCH'"
 
 DIST=$(rpm -qa --queryformat '%{NAME}\n' | grep -E 'centos-release|redhat-release|fedora-release' | awk -F '-' '{print $1}' | head -n 1)
 REV=$(sed -n 's/.*release\ \([0-9]*\).*/\1/p' /etc/redhat-release) || true

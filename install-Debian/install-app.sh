@@ -40,81 +40,54 @@ set -e
 # The entry scripts of earlier releases do not load the shared helpers
 declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-cat<<EOF
-
-#######################################
-#  INSTALL APP
-#######################################
-
-EOF
-
-ds_pkg_name="${package_sysname}-documentserver"
-case "${INSTALLATION_TYPE}" in
-    "DEVELOPER") ds_pkg_name+="-de" ;;
-    "ENTERPRISE") ds_pkg_name+="-ee" ;;
-esac
-ds_pkg_source="${DS_PACKAGE_PATH:-$ds_pkg_name}"
-
-if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ]; then
-    ds_pkg_installed_name=$(dpkg -l | awk -v pkg="${package_sysname}-documentserver" '$1=="ii" && index($2,pkg)==1{print $2}' | tail -n1)
-    if [ -z "${ds_pkg_installed_name}" ]; then
-        DOCUMENT_SERVER_INSTALLED="false"
-    elif [ "${ds_pkg_installed_name}" != "${ds_pkg_name}" ]; then
-        apt_get remove -yq "${ds_pkg_installed_name}"
-        DOCUMENT_SERVER_INSTALLED="false"
+update_docs() {
+    local INSTALLED_PACKAGE
+    INSTALLED_PACKAGE=$(installed_docs_package)
+    if [ "$INSTALLED_PACKAGE" != "$DOCS_PACKAGE" ]; then
+        # The other edition is a new installation
+        apt_get remove -yq "$INSTALLED_PACKAGE"
+        install_docs
+    elif [ -n "${DS_PACKAGE_PATH}" ]; then
+        apt_get install -yq "$DS_PACKAGE_PATH"
     else
-        if [ -n "${DS_PACKAGE_PATH}" ]; then
-            apt_get install -yq "${ds_pkg_source}"
-        else
-            apt_get install -y --only-upgrade "${ds_pkg_name}"
-        fi
+        apt_get install -y --only-upgrade "$DOCS_PACKAGE"
     fi
-fi
+}
 
-if [ "$DOCUMENT_SERVER_INSTALLED" = "false" ]; then
+install_docs() {
     DS_JWT_ENABLED=${DS_JWT_ENABLED:-true}
-    # Reinstalling or switching the edition keeps the JWT secret and header of the Docs installed before, so integrations keep working
-    DS_JWT_SECRET=${DS_JWT_SECRET:-$(get_saved_config_value services.CoAuthoring.secret.inbox.string)}
-    DS_JWT_SECRET=${DS_JWT_SECRET:-$(random_string 32)}
-    DS_JWT_HEADER=${DS_JWT_HEADER:-$(get_saved_config_value services.CoAuthoring.token.inbox.header)}
-    DS_JWT_HEADER=${DS_JWT_HEADER:-AuthorizationJwt}
+    DS_JWT_SECRET=$(docs_jwt_secret "$DS_JWT_SECRET")
+    DS_JWT_HEADER=$(docs_jwt_header "$DS_JWT_HEADER")
 
-    set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/listenaddress" string "0.0.0.0:${DS_PORT}"
-    set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/jwt-enabled" boolean "${DS_JWT_ENABLED}"
-    set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/jwt-secret" password "${DS_JWT_SECRET}"
-    set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/jwt-header" string "${DS_JWT_HEADER}"
-    [ -n "${WOPI_ENABLED}" ] && set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/wopi-enabled" boolean "${WOPI_ENABLED}"
-
+    set_debconf "$DOCS_PACKAGE" "${DS_COMMON_NAME}/listenaddress" string "0.0.0.0:${DS_PORT}"
+    preseed_docs_jwt "$DOCS_PACKAGE"
+    [ -z "${WOPI_ENABLED}" ] || set_debconf "$DOCS_PACKAGE" "${DS_COMMON_NAME}/wopi-enabled" boolean "${WOPI_ENABLED}"
     if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
-        # The package answers below leave the database host at localhost
+        # The package answers leave the database host at localhost
         setup_docs_db localhost
-        set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/db-pwd" password "${DS_DB_PWD}"
-        set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/db-user" string "${DS_DB_USER}"
-        set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/db-name" string "${DS_DB_NAME}"
-        set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/redis-host" string "${DS_REDIS_HOST:-localhost}"
-        set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/rabbitmq-host" string "${DS_RABBITMQ_HOST:-localhost}"
-        set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/rabbitmq-user" string "${DS_RABBITMQ_USER:-guest}"
-        set_debconf "${ds_pkg_name}" "${DS_COMMON_NAME}/rabbitmq-pwd" password "${DS_RABBITMQ_PWD:-guest}"
+        preseed_docs_db "$DOCS_PACKAGE"
+        set_debconf "$DOCS_PACKAGE" "${DS_COMMON_NAME}/redis-host" string "${DS_REDIS_HOST:-localhost}"
+        set_debconf "$DOCS_PACKAGE" "${DS_COMMON_NAME}/rabbitmq-host" string "${DS_RABBITMQ_HOST:-localhost}"
+        set_debconf "$DOCS_PACKAGE" "${DS_COMMON_NAME}/rabbitmq-user" string "${DS_RABBITMQ_USER:-guest}"
+        set_debconf "$DOCS_PACKAGE" "${DS_COMMON_NAME}/rabbitmq-pwd" password "${DS_RABBITMQ_PWD:-guest}"
     fi
 
-    if [ "${DS_PORT}" = "80" ]; then
-        [ -e /etc/nginx/sites-enabled/default ] && \
-            mv -f /etc/nginx/sites-enabled/default /etc/nginx/sites-available/default.disabled
-        [ -e /etc/nginx/conf.d/default.conf ] && \
-            mv -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled
-        echo "Note: nginx default sites disabled to avoid conflict with ${ds_pkg_name}."
-        systemctl is-active --quiet nginx && systemctl reload nginx || systemctl start nginx
-    fi
+    [ "${DS_PORT}" != "80" ] || disable_nginx_default_sites "$DOCS_PACKAGE"
+    apt_get install -yq "${DS_PACKAGE_PATH:-$DOCS_PACKAGE}"
+}
 
-    apt_get install -yq "${ds_pkg_source}"
-fi
+install_license() {
+    local LICENSE_FILE="/var/www/${package_sysname}/Data/license.lic"
+    install -m 640 "$DS_LICENSE_PATH" "$LICENSE_FILE"
+    chown --reference="/var/www/${package_sysname}/Data" "$LICENSE_FILE"
+    echo "[OK] License installed at ${LICENSE_FILE}"
+}
 
-if [ -n "${DS_LICENSE_PATH:-}" ]; then
-    install -m 644 "$DS_LICENSE_PATH" "/var/www/${package_sysname}/Data/license.lic"
-    chown --reference="/var/www/${package_sysname}/Data" "/var/www/${package_sysname}/Data/license.lic"
-    chmod 640 "/var/www/${package_sysname}/Data/license.lic"
-    echo "[OK] License installed at /var/www/${package_sysname}/Data/license.lic"
-fi
+print_title "INSTALL APP"
+
+DOCS_PACKAGE=$(docs_package_name "$INSTALLATION_TYPE")
+if [ "$DOCUMENT_SERVER_INSTALLED" = "true" ]; then update_docs; else install_docs; fi
+[ -z "${DS_LICENSE_PATH}" ] || install_license
 
 echo ""
 echo "$RES_INSTALL_SUCCESS"

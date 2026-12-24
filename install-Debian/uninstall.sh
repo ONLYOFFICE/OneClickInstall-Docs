@@ -40,11 +40,7 @@ set -e
 # The entry scripts of earlier releases do not load the shared helpers
 declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-echo "
-#######################################
-#  UNINSTALL
-#######################################
-"
+print_title "UNINSTALL"
 
 read -r -p "Uninstall all dependencies (PostgreSQL, RabbitMQ, Redis and others)? (y/N): " DEP_CHOICE
 DEP_CHOICE=${DEP_CHOICE,,}
@@ -56,7 +52,11 @@ if [[ "$DEP_CHOICE" =~ ^(y|yes)$ ]]; then
     mapfile -t DEP_PACKAGES < <(dpkg-query -W -f='${Package}\n' | grep -E '^(redis-server|rabbitmq-server|postgresql|postgresql-[0-9]+(-.*)?)$' || true)
 fi
 
-[ ${#DOCS_PACKAGES[@]} -gt 0 ] && apt_get purge -yq "${DOCS_PACKAGES[@]}"
+# One by one with nginx started again: the removal scripts of earlier releases fail when it does not run, and nginx of Ubuntu 20.04 crashes on repeated reloads
+for DOCS_PACKAGE in "${DOCS_PACKAGES[@]}"; do
+    systemctl start nginx >/dev/null 2>&1 || true
+    apt_get purge -yq "${DOCS_PACKAGE}"
+done
 
 if [[ "$DEP_CHOICE" =~ ^(y|yes)$ ]]; then
     for svc in redis-server rabbitmq-server postgresql; do

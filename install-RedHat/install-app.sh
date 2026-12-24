@@ -40,27 +40,11 @@ set -e
 # The entry scripts of earlier releases do not load the shared helpers
 declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-cat<<EOF
-
-#######################################
-#  INSTALL APP
-#######################################
-
-EOF
-
-ds_pkg_name="${package_sysname}-documentserver"
-case "${INSTALLATION_TYPE}" in
-    "DEVELOPER") ds_pkg_name+="-de" ;;
-    "ENTERPRISE") ds_pkg_name+="-ee" ;;
-esac
-ds_pkg_source="${DS_PACKAGE_PATH:-$ds_pkg_name}"
-
 # Packages before 10.0.3 needed httpd_t to be permissive; later ones label their ports and nginx logs, and those before Bug 85420 miss only the boolean that lets nginx connect to them
-configure_selinux () {
+configure_selinux() {
     local DS_PACKAGE DS_PACKAGE_SCRIPTS
     command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled || return 0
-    DS_PACKAGE=$(rpm -qa --qf '%{NAME}\n' | grep -E "^${package_sysname}-documentserver(-ee|-de)?$" | head -n 1)
-    [ -n "${DS_PACKAGE}" ] || return 0
+    DS_PACKAGE=$(installed_docs_package) || return 0
     DS_PACKAGE_SCRIPTS=$(rpm -q --scripts "${DS_PACKAGE}")
     if ! grep -q httpd_log_t <<< "${DS_PACKAGE_SCRIPTS}"; then
         semanage permissive -l | grep -qw httpd_t || semanage permissive -a httpd_t
@@ -74,86 +58,79 @@ configure_selinux () {
     fi
 }
 
-[ "$INSTALLATION_TYPE" = "COMMUNITY" ] || repair_docs_db_login
-
-[ "$package_manager" = "dnf" ] && _nobest="--nobest"
-if [ "$UPDATE" = "true" ] && [ "$DOCUMENT_SERVER_INSTALLED" = "true" ]; then
-    ds_pkg_installed_name=$(rpm -qa --qf '%{NAME}\n' | grep "${package_sysname}-documentserver")
-    if [ "${ds_pkg_installed_name}" != "${ds_pkg_name}" ]; then
-        ${package_manager} -y remove "${ds_pkg_installed_name}"
-        DOCUMENT_SERVER_INSTALLED="false"
+update_docs() {
+    local INSTALLED_PACKAGE
+    INSTALLED_PACKAGE=$(installed_docs_package)
+    if [ "$INSTALLED_PACKAGE" != "$DOCS_PACKAGE" ]; then
+        # The other edition is a new installation
+        ${package_manager} -y remove "$INSTALLED_PACKAGE"
+        install_docs
+        return 0
+    fi
+    if [ -n "${DS_PACKAGE_PATH}" ]; then
+        ${package_manager} -y install "$DS_PACKAGE_PATH" "${DNF_OPTIONS[@]}"
     else
-        if [ -n "${DS_PACKAGE_PATH}" ]; then
-            ${package_manager} -y install "${ds_pkg_source}" ${_nobest}
-        else
-            ${package_manager} -y update "${ds_pkg_installed_name}" ${_nobest} # --nobest for rhel 8 compatibility
-        fi
-        configure_selinux
+        ${package_manager} -y update "$DOCS_PACKAGE" "${DNF_OPTIONS[@]}"
     fi
-fi
-
-if [ "$DOCUMENT_SERVER_INSTALLED" = "false" ]; then
-    export LISTEN_ADDRESS="0.0.0.0:${DS_PORT}"
-    export JWT_ENABLED=${JWT_ENABLED:-true}
-    # Reinstalling or switching the edition keeps the JWT secret and header of the Docs installed before, so integrations keep working
-    export JWT_SECRET=${JWT_SECRET:-$(get_saved_config_value services.CoAuthoring.secret.inbox.string)}
-    export JWT_SECRET=${JWT_SECRET:-$(random_string 32)}
-    export JWT_HEADER=${JWT_HEADER:-$(get_saved_config_value services.CoAuthoring.token.inbox.header)}
-    export JWT_HEADER=${JWT_HEADER:-AuthorizationJwt}
-    [ -n "${WOPI_ENABLED}" ] && export WOPI_ENABLED
-
-    if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
-        setup_docs_db "${DS_DB_HOST:-localhost}"
-    fi
-    
-    ${package_manager} -y install "${ds_pkg_source}" ${_nobest}
     configure_selinux
+}
 
-    if [ "${DS_PORT}" = "80" ]; then
-        [ -e /etc/nginx/nginx.conf ] && sed -i "s/ default_server//" /etc/nginx/nginx.conf && \
-            echo "Note: removed default_server from /etc/nginx/nginx.conf to avoid conflict with ${ds_pkg_name}."
-        [ -e /etc/nginx/conf.d/default.conf ] && \
-            mv -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled && \
-            echo "Note: nginx default site disabled to avoid conflict with ${ds_pkg_name}."
-        systemctl stop nginx || true
+# Disables the default server of nginx, which takes port 80 from Docs; documentserver-configure starts nginx again
+disable_nginx_default_server() {
+    if [ -e /etc/nginx/nginx.conf ]; then
+        sed -i "s/ default_server//" /etc/nginx/nginx.conf
+        echo "Note: removed default_server from /etc/nginx/nginx.conf to avoid conflict with ${DOCS_PACKAGE}."
     fi
-
-    ds_configure_args=()
-    if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
-        ds_configure_args=(
-            --redishost "${DS_REDIS_HOST:-localhost}"
-            --amqphost "${DS_RABBITMQ_HOST:-localhost}"
-            --amqpuser "${DS_RABBITMQ_USER:-guest}"
-            --databasehost "${DS_DB_HOST:-localhost}"
-            --databasename "$DS_DB_NAME"
-            --databaseuser "$DS_DB_USER"
-        )
+    if [ -e /etc/nginx/conf.d/default.conf ]; then
+        mv -f /etc/nginx/conf.d/default.conf /etc/nginx/conf.d/default.conf.disabled
+        echo "Note: nginx default site disabled to avoid conflict with ${DOCS_PACKAGE}."
     fi
-    # documentserver-configure takes the passwords from DB_PWD and AMQP_SERVER_PWD, which keeps them off the command line
-    (
-        [ "$INSTALLATION_TYPE" = "COMMUNITY" ] || export DB_PWD="${DS_DB_PWD}" AMQP_SERVER_PWD="${DS_RABBITMQ_PWD:-guest}"
-        documentserver-configure "${ds_configure_args[@]}"
-    )
-    # A package that ignored DB_PWD would leave Docs without its database, so that is reported instead of passing silently
-    if [ "$INSTALLATION_TYPE" != "COMMUNITY" ] && [ "$(get_saved_config_value services.CoAuthoring.sql.dbPass)" != "${DS_DB_PWD}" ]; then
-        die "documentserver-configure did not store the database password in local.json"
+    systemctl stop nginx || true
+}
+
+# Opens the port of a new installation, on which the package serves plain HTTP
+open_firewall() {
+    if systemctl is-active --quiet firewalld; then
+        ! firewall-cmd --permanent --zone=public --query-port="${DS_PORT}/tcp" >/dev/null 2>&1 || return 0
+        firewall-cmd --permanent --zone=public --add-port="${DS_PORT}/tcp"
+        firewall-cmd --reload
+    elif package_installed firewalld; then
+        warn "firewalld is not running: allow the port ${DS_PORT}/tcp in it before you start it"
     fi
-fi
+}
 
-# Only the port of a new installation is opened: the package serves plain HTTP on it, and an update keeps the firewall as it is
-if [ "$DOCUMENT_SERVER_INSTALLED" = "false" ] && systemctl is-active --quiet firewalld && \
-    ! firewall-cmd --permanent --zone=public --query-port="${DS_PORT}/tcp" >/dev/null 2>&1; then
-    firewall-cmd --permanent --zone=public --add-port="${DS_PORT}/tcp"
-    firewall-cmd --reload
-fi
+install_docs() {
+    JWT_SECRET=$(docs_jwt_secret "$JWT_SECRET")
+    JWT_HEADER=$(docs_jwt_header "$JWT_HEADER")
+    # The scripts of the package read these settings
+    export LISTEN_ADDRESS="0.0.0.0:${DS_PORT}" JWT_ENABLED="${JWT_ENABLED:-true}" JWT_SECRET JWT_HEADER
+    [ -z "${WOPI_ENABLED}" ] || export WOPI_ENABLED
 
-if [ -n "${DS_LICENSE_PATH:-}" ]; then
-    install -m 644 "$DS_LICENSE_PATH" "/var/www/${package_sysname}/Data/license.lic"
-    chown --reference="/var/www/${package_sysname}/Data" "/var/www/${package_sysname}/Data/license.lic"
-    chmod 640 "/var/www/${package_sysname}/Data/license.lic"
-    echo "[OK] License installed at /var/www/${package_sysname}/Data/license.lic"
-fi
+    [ "$INSTALLATION_TYPE" = "COMMUNITY" ] || setup_docs_db "${DS_DB_HOST:-localhost}"
+    ${package_manager} -y install "${DS_PACKAGE_PATH:-$DOCS_PACKAGE}" "${DNF_OPTIONS[@]}"
+    configure_selinux
+    [ "${DS_PORT}" != "80" ] || disable_nginx_default_server
+    configure_docs "$DOCS_PACKAGE"
+    open_firewall
+}
 
+install_license() {
+    local LICENSE_FILE="/var/www/${package_sysname}/Data/license.lic"
+    install -m 640 "$DS_LICENSE_PATH" "$LICENSE_FILE"
+    chown --reference="/var/www/${package_sysname}/Data" "$LICENSE_FILE"
+    echo "[OK] License installed at ${LICENSE_FILE}"
+}
+
+print_title "INSTALL APP"
+
+DOCS_PACKAGE=$(docs_package_name "$INSTALLATION_TYPE")
+# RHEL 8 cannot always install the newest dependencies
+DNF_OPTIONS=()
+[ "$package_manager" != "dnf" ] || DNF_OPTIONS=(--nobest)
+
+[ "$INSTALLATION_TYPE" = "COMMUNITY" ] || repair_docs_db_login
+if [ "$DOCUMENT_SERVER_INSTALLED" = "true" ]; then update_docs; else install_docs; fi
+[ -z "${DS_LICENSE_PATH}" ] || install_license
 repair_openssh_after_openssl_upgrade
 
 echo ""

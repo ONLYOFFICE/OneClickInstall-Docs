@@ -40,13 +40,7 @@ set -e
 # The entry scripts of earlier releases do not load the shared helpers
 declare -F die >/dev/null || { echo "Error: a new version of the installer was released, download it again and start it" >&2; exit 1; }
 
-cat<<EOF
-
-#######################################
-#  CHECK PORTS
-#######################################
-
-EOF
+print_title "CHECK PORTS"
 
 DS_PORT=${DS_PORT:-80}
 # Match at most five significant digits before decimal conversion to avoid overflow.
@@ -78,14 +72,11 @@ add_dependency_port() {
 }
 
 DOCUMENT_SERVER_INSTALLED=false
-for SUFFIX in "" -de -ee; do
-    PACKAGE_NAME="${package_sysname}-documentserver${SUFFIX}"
-    if package_installed "$PACKAGE_NAME"; then
-        DOCUMENT_SERVER_INSTALLED=true
-        echo "$PACKAGE_NAME $RES_APP_INSTALLED"
-        return 0
-    fi
-done
+if INSTALLED_PACKAGE=$(installed_docs_package); then
+    DOCUMENT_SERVER_INSTALLED=true
+    echo "$INSTALLED_PACKAGE $RES_APP_INSTALLED"
+    return 0
+fi
 
 [ "$UPDATE" != true ] || return 0
 

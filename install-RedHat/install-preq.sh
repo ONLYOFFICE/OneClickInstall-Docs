@@ -37,21 +37,12 @@
 
 set -e
 
-cat<<EOF
-
-#######################################
-#  INSTALL PREREQUISITES
-#######################################
-
-EOF
-
-${package_manager} clean all
-
-if [ "$REV" = "7" ]; then
+# The mirrors of CentOS 7 are gone, its packages are only in the archive; RHEL 7 gets the base packages from there too
+use_centos7_archive() {
     if grep -qi 'centos' /etc/redhat-release 2>/dev/null; then
         sed -i 's|^mirrorlist=|#&|; s|^#baseurl=http://mirror.centos.org|baseurl=https://vault.centos.org|' /etc/yum.repos.d/CentOS-* || true
     elif [ "$DIST" = "redhat" ]; then
-cat > /etc/yum.repos.d/centos-vault.repo <<END
+        cat > /etc/yum.repos.d/centos-vault.repo <<END
 [centos-vault]
 name=CentOS 7 - Base (vault)
 baseurl=https://vault.centos.org/7.9.2009/os/\$basearch/
@@ -60,12 +51,12 @@ gpgkey=https://www.centos.org/keys/RPM-GPG-KEY-CentOS-7
 enabled=1
 END
     fi
-fi
+}
 
 # Installs epel-release only when its signature matches the EPEL key with the pinned fingerprint
-install_epel_release () {
+install_epel_release() {
     local EPEL_DIR EPEL_KEY_FINGERPRINT
-    rpm -q epel-release >/dev/null 2>&1 && return 0
+    ! package_installed epel-release || return 0
     case "$REV" in
         7) EPEL_KEY_FINGERPRINT="91E97D7C4A5E96F17F3E888F6A2FAEA2352C64E5" ;;
         8) EPEL_KEY_FINGERPRINT="94E279EB8D8F25B21810ADF121EA45AB2F86D6A1" ;;
@@ -88,49 +79,36 @@ install_epel_release () {
     return 1
 }
 
-install_epel_release || true
-${package_manager} -y install jq yum-utils policycoreutils-python*
-
-if [ "$INSTALLATION_TYPE" != "COMMUNITY" ]; then
-    # setup RabbitMQ repo
+# Installs what the Enterprise and Developer editions need in addition
+install_servers() {
     add_rabbitmq_repo "${REV}" || exit 1
-
-    if rpm -q rabbitmq-server; then
-        if [ "$(repoquery --installed rabbitmq-server --qf '%{ui_from_repo}' | sed 's/@//')" != "$(repoquery rabbitmq-server --qf='%{ui_from_repo}')" ]; then
-            res_rabbitmq_update
-            echo $RES_RABBITMQ_VERSION
-            echo $RES_RABBITMQ_REMINDER
-            echo $RES_RABBITMQ_INSTALLATION
-            read_rabbitmq_update
-        fi
-    fi
-
+    replace_old_rabbitmq
     enable_rabbitmq_feature_flags
+    # After a refusal to replace RabbitMQ its new repositories are gone, and it keeps its Erlang
+    [ ! -f /etc/yum.repos.d/rabbitmq_rabbitmq-server.repo ] || setup_erlang "${REV}"
+    ${package_manager} -y install "${REDIS_PACKAGE}" postgresql postgresql-server rabbitmq-server
 
-    setup_erlang "${REV}"
-
-    ${package_manager} -y install ${REDIS_PACKAGE} postgresql postgresql-server rabbitmq-server
-
-    # configure Redis
-    REDIS_CONF="/etc/${REDIS_PACKAGE}.conf"; [ -e "$REDIS_CONF" ] || REDIS_CONF="/etc/${REDIS_PACKAGE}/${REDIS_PACKAGE}.conf"
-    [ -e "$REDIS_CONF" ] && sed -E -i "s_^bind.*_bind 127.0.0.1_; /^save\s[0-9]+/d" "$REDIS_CONF"
-
-    # configure PostgreSQL
+    configure_redis "${REDIS_PACKAGE}" "/etc/${REDIS_PACKAGE}.conf" "/etc/${REDIS_PACKAGE}/${REDIS_PACKAGE}.conf"
     postgresql-setup initdb || true
     if [ "$REV" = "7" ]; then
-        sed "/host\s*all\s*all\s*127\.0\.0\.1\/32\s*ident$/s|ident$|md5|" -i /var/lib/pgsql/data/pg_hba.conf
-        sed "/host\s*all\s*all\s*::1\/128\s*ident$/s|ident$|md5|" -i /var/lib/pgsql/data/pg_hba.conf
+        # The PostgreSQL of EL7 has no SCRAM
+        sed -E -i 's/^(host\s+all\s+all\s+(127\.0\.0\.1\/32|::1\/128)\s+)ident$/\1md5/' /var/lib/pgsql/data/pg_hba.conf
     else
         configure_postgres_auth
     fi
 
-    # Name the service that failed to start and where to look, instead of a bare systemctl error
-    for SVC in ${REDIS_PACKAGE} rabbitmq-server postgresql; do
-        systemctl enable --now "$SVC" || die "failed to start ${SVC}, see: systemctl status ${SVC}; journalctl -u ${SVC}"
-    done
-    # A PostgreSQL that was already running applies the scram-sha-256 rules above only after a reload
-    systemctl reload postgresql || warn "could not reload PostgreSQL, see: systemctl status postgresql; journalctl -u postgresql"
-fi
+    start_services "${REDIS_PACKAGE}" rabbitmq-server postgresql
+    # A PostgreSQL that was already running applies the rules above only after a reload
+    reload_postgresql
+}
+
+print_title "INSTALL PREREQUISITES"
+
+${package_manager} clean all
+[ "$REV" != "7" ] || use_centos7_archive
+install_epel_release || true
+${package_manager} -y install jq yum-utils policycoreutils-python*
+[ "$INSTALLATION_TYPE" = "COMMUNITY" ] || install_servers
 
 # The packages above may have upgraded OpenSSL past the installed OpenSSH; repair it before anything else can fail
 repair_openssh_after_openssl_upgrade

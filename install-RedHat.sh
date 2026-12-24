@@ -45,14 +45,6 @@ RES_APP_INSTALLED="is already installed"
 RES_INSTALL_SUCCESS="Thank you for installing ONLYOFFICE Docs."
 RES_QUESTIONS="In case you have any questions contact us via http://support.onlyoffice.com or visit our forum at http://community.onlyoffice.com"
 
-res_rabbitmq_update () {
-    RES_RABBITMQ_VERSION="You have an old version of RabbitMQ installed. The update will cause the RabbitMQ database to be deleted."
-    RES_RABBITMQ_REMINDER="If you use the database only in the ONLYOFFICE configuration, then the update will be safe for you."
-    RES_RABBITMQ_INSTALLATION="Select 'Y' to install the new version of RabbitMQ (recommended). Select 'N' to keep the current version of RabbitMQ."
-    RES_CHOICE_RABBITMQ="Install a new version of RabbitMQ [Y/N]?"
-    RES_CHOICE="Please, enter Y or N"
-}
-
 while [ "$1" != "" ]; do
     case $1 in
         -h | '-?' | --help ) ;;
@@ -96,7 +88,7 @@ while [ "$1" != "" ]; do
         # An unknown parameter becomes an error in the next release
         -*=* ) echo "Warning: unknown parameter ${1%%=*} is ignored" >&2 ;;
         # Its value is skipped too, or a secret that starts with - would be printed as one more parameter. The name of the next parameter is not a value
-        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in [!-]* | *[!a-z_?-]* ) shift ;; esac ;;
+        -* ) echo "Warning: unknown parameter $1 is ignored" >&2; case $2 in '-?' ) ;; [!-]* | *[!a-z_-]* ) shift ;; esac ;;
     esac
     shift
 done

@@ -15,9 +15,9 @@ install-Debian.sh     — Debian/Ubuntu package installer wrapper
 install-RedHat.sh     — RHEL/CentOS/Amazon package installer wrapper
 common/               — Shared helpers (sourced locally or downloaded like the other parts)
   check-ports.sh      — DEB/RPM port and dependency checks
-  lib.sh              — Errors, validation, random strings, installed packages, hardware and port checks
-  deb.sh, rpm.sh      — apt and debconf helpers; repositories, pinned keys and PostgreSQL authentication on RPM
-  docs-db.sh          — PostgreSQL database and user of Docs, values saved in local.json
+  lib.sh              — Errors, titles, questions, validation, installed packages, services, hardware and port checks
+  deb.sh, rpm.sh      — apt and debconf helpers; repositories, pinned keys, PostgreSQL and documentserver-configure on RPM
+  docs-db.sh          — PostgreSQL database and user of Docs, JWT settings, values saved in local.json
   logging.sh          — Compacted OneClick*.log for docs-install.sh (bash 3.2 compatible)
 install-Debian/       — Debian-specific scripts
   install-preq.sh     — Prerequisites
