@@ -105,6 +105,8 @@ sudo bash docs-install.sh --help
 | `--letsencryptdomain`      | `<DOMAIN>`                   | -                            | Domain for Let's Encrypt cert                             |
 | `--letsencryptmail`        | `<EMAIL>`                    | -                            | Admin email for Let's Encrypt                             |
 
+The Docker installer downloads its parts. To install from an image archive on a server without network, copy the whole repository there and add `--localscripts true`.
+
 ### Local package
 
 Use `--packagepath <file.deb|file.rpm>` to install a local package. Add `--update true` when ONLYOFFICE Docs is already installed.

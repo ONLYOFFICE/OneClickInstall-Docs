@@ -10,7 +10,7 @@ Bash/Shell, Docker, Vagrant (testing), GitHub Actions, jq
 
 ```
 docs-install.sh       — Community Edition wrapper (detects OS, routes to installer)
-install.sh            — Docker installation script
+install.sh            — Docker installer: loads its parts from install-Docker/ and starts them
 install-Debian.sh     — Debian/Ubuntu package installer wrapper
 install-RedHat.sh     — RHEL/CentOS/Amazon package installer wrapper
 common/               — Shared helpers (sourced locally or downloaded like the other parts)
@@ -18,7 +18,14 @@ common/               — Shared helpers (sourced locally or downloaded like the
   lib.sh              — Errors, titles, questions, validation, installed packages, services, hardware and port checks
   deb.sh, rpm.sh      — apt and debconf helpers; repositories, pinned keys, PostgreSQL and documentserver-configure on RPM
   docs-db.sh          — PostgreSQL database and user of Docs, JWT settings, values saved in local.json
+  docker.sh           — Docker installer: xtrace pauses, OS and ports checks, Docker Desktop, registry login, network
+  containers.sh       — Docker installer: Docker Engine, images, archives, containers and their settings
   logging.sh          — Compacted OneClick*.log for docs-install.sh (bash 3.2 compatible)
+install-Docker/       — Parts of install.sh
+  main.sh             — Order of the installation and the uninstall
+  args.sh             — Defaults, command line parameters, help
+  registry.sh         — Newest version, download or archive of the image
+  document-server.sh  — Container of Docs, its settings and license
 install-Debian/       — Debian-specific scripts
   install-preq.sh     — Prerequisites
   install-app.sh      — App installation (APT)
@@ -70,7 +77,7 @@ cd tests/vagrant
 TEST_CASE='--local-install' OS='base-ubuntu2404' vagrant up
 
 # Docker installation test
-sudo bash install.sh --skiphardwarecheck true
+sudo bash install.sh --localscripts true --skiphardwarecheck true
 
 # Smoke test against installed Docs (API, conversions, editors in Chrome, restart); Docker:
 DS_CONTAINER=<container> SMOKE_FILES_HOST=<container gateway> INSTALLATION_TYPE=enterprise bash tests/smoke/run-smoke.sh
@@ -89,10 +96,11 @@ Supported OS: RHEL 8/9, CentOS 8-10 Stream, Amazon Linux 2023, Debian 11-13, Ubu
 ## Key Patterns
 
 - `docs-install.sh` detects OS and routes to Docker or package installer
-- `install.sh` handles full Docker lifecycle: pull, configure, run; `--update true` always re-pulls the tag and recreates the container when the image ID changed, so images republished under the same tag are picked up
+- `install.sh` only loads `install-Docker/main.sh` and calls `main "$@"`: marketplace images keep an `install.sh` of an earlier release, so keep `load_part`, `LOCAL_SCRIPTS`, `XTRACE_STATE` and `BREW_BIN` working; `--help` runs under bash 3.2 on macOS
+- The Docker installer handles the full lifecycle: pull, configure, run; `--update true` always re-pulls the tag and recreates the container when the image ID changed, so images republished under the same tag are picked up
 - `install-Debian/` and `install-RedHat/` mirror each other in structure
 - The entry scripts load every part with `load_part` (local with `--localscripts true`, otherwise downloaded); set a variable for other parts with a plain assignment (`export` for child processes), `declare` would keep it inside the function
-- `common/lib.sh`, `deb.sh`, `rpm.sh`, `docs-db.sh` and `logging.sh` are the same in OneClickInstall-Workspace and DocSpace-buildtools (apart from the license header): change all the copies
+- `common/lib.sh`, `deb.sh`, `rpm.sh`, `docs-db.sh`, `docker.sh` and `logging.sh` are the same in OneClickInstall-Workspace and DocSpace-buildtools, `containers.sh` in OneClickInstall-Workspace (apart from the license header): change all the copies
 - Hardware checks (code): 2 CPU cores, 10 GB disk, 4 GB RAM in Docker mode (2 GB in package mode); README documents 40 GB disk and 4 GB swap, which the scripts do not check
 - Three editions: Community, Enterprise, Developer
 - JWT auto-generation if secret not provided

@@ -17,8 +17,7 @@ chmod +x "${FAKE_BIN}/docker" "${FAKE_BIN}/open"
 # The wrapper and the installer side by side, as a user downloads them
 INSTALL_DIR="${WORK_DIR}/docs"
 mkdir -p "${INSTALL_DIR}"
-cp "${REPO_DIR}/docs-install.sh" "${REPO_DIR}/install.sh" "${INSTALL_DIR}/"
-mkdir -p "${INSTALL_DIR}/common" && cp "${REPO_DIR}/common/logging.sh" "${INSTALL_DIR}/common/"
+cp -R "${REPO_DIR}/docs-install.sh" "${REPO_DIR}/install.sh" "${REPO_DIR}/install-Docker" "${REPO_DIR}/common" "${INSTALL_DIR}/"
 echo "dummy license" > "${WORK_DIR}/license.lic"
 
 # Every scenario gets its own HOME and fake Docker state, so nothing leaks between them
@@ -72,6 +71,14 @@ end_scenario () {
     echo "::endgroup::"
 }
 
+new_scenario "The help needs only bash 3.2 of macOS"
+( cd "${INSTALL_DIR}" && PATH="/usr/bin:/bin" /bin/bash install.sh -ls true --help < /dev/null ) > "${OUT_FILE}" 2>&1
+RC=$?
+expect_rc 0
+expect_output "--installationtype"
+expect_output "--letsencryptdomain docs.example.com"
+end_scenario
+
 # The first run also installs the Homebrew formulae, which takes a while
 new_scenario "Community install with Docker Desktop stopped"
 run_wrapper -ls true -it community -dv 9.1.0 -skiphc true
@@ -86,7 +93,7 @@ expect_log "-v ${SCENARIO_HOME}/onlyoffice/DocumentServer/data:/var/www/onlyoffi
 for DIRECTORY in data logs fonts forgotten letsencrypt; do
     [ -d "${SCENARIO_HOME}/onlyoffice/DocumentServer/${DIRECTORY}" ] || fail "no ~/onlyoffice/DocumentServer/${DIRECTORY}"
 done
-# 32 random characters, made by get_random_str with the GNU tr, passed in an env file instead of the command line
+# 32 random characters, made by random_string with the GNU tr, passed in an env file instead of the command line
 grep -qE '^JWT_SECRET=[A-Za-z0-9]{32}$' "${FAKE_DOCKER_STATE}/containers/onlyoffice-document-server/env" 2> /dev/null || fail "the JWT secret is missing or has a wrong length"
 expect_no_log "JWT_SECRET="
 expect_log "-e JWT_ENABLED=true"

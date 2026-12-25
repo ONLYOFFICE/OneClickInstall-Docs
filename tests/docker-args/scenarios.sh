@@ -18,7 +18,7 @@ run_installer -it enterprise -dv 10.0.1 -skiphc true -u true
 scenario developer-all-options
 run_installer -it developer -dv 10.0.0 -skiphc true -dp 8080 -je true -jh CustomHeader -js "given secret" -we true -led docs.example.com -lem admin@example.com -un user -p password
 # Containers of the earlier installers have no such mount: the update must not stop because of it
-sed -i '\|:/etc/letsencrypt$|d' "$STATE/containers/onlyoffice-document-server/binds"
+[ "$SKIP_SCENARIO" = "true" ] || sed -i '\|:/etc/letsencrypt$|d' "$STATE/containers/onlyoffice-document-server/binds"
 # The settings of the container survive an update that does not repeat them
 run_installer -it developer -dv 10.0.1 -skiphc true -u true -dp 8080
 

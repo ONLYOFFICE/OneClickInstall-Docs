@@ -13,6 +13,10 @@ on:
       - 'install-*.sh'
       - 'install-*/**'
       - 'common/**'
+      # Only the Docker installer uses these
+      - '!install-Docker/**'
+      - '!common/docker.sh'
+      - '!common/containers.sh'
       - 'tests/**'
 
   workflow_dispatch:

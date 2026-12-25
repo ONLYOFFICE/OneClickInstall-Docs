@@ -12,7 +12,11 @@ on:
     paths:
       - '.github/workflows/ci-docker-install.yml'
       - 'install.sh'
+      - 'install-Docker/**'
       - 'docs-install.sh'
+      - 'common/containers.sh'
+      - 'common/docker.sh'
+      - 'common/lib.sh'
       - 'common/logging.sh'
       - '.github/scripts/macos-check/**'
       - '.github/scripts/wait-container.sh'
@@ -80,18 +84,27 @@ jobs:
         env:
           SCENARIO: ${{ matrix.scenario }}
         run: |
-          installers=(install.sh)
+          installers=(.)
           if [ "$SCENARIO" = "Update" ]; then
-            curl -fsSL --retry 3 --max-time 60 -o published-install.sh https://download.onlyoffice.com/docs/install.sh
-            installers+=(published-install.sh)
+            # The scripts of master are the published ones
+            mkdir published
+            git fetch --quiet --depth 1 origin master
+            git archive FETCH_HEAD | tar -x -C published
+            installers+=(published)
           fi
           # GitHub's outbound-proxy holds 127.0.0.2:443 on some runners (actions/runner-images#15496), and install.sh has no option for the HTTPS port
           port_owner=$(sudo ss -Hltnp 'sport = :443' | tr -s ' ' | paste -sd';')
           [ -n "$port_owner" ] || exit 0
           echo "::notice::Port 443 is taken on this runner, HTTPS is installed on port 8443. Owner: ${port_owner}"
           for installer in "${installers[@]}"; do
-            sed -i 's/PORTS+=(443)/PORTS+=(8443)/g; s/-p 443:443/-p 8443:443/' "$installer"
-            grep -qF 'PORTS+=(8443)' "$installer" && grep -qF -- '-p 8443:443' "$installer" || { echo "::error::The port lines of ${installer} have changed, update the sed of this step"; exit 1; }
+            if [ -d "$installer/install-Docker" ]; then
+              sed -i 's/^HTTPS_PORT=443$/HTTPS_PORT=8443/' "$installer/install-Docker/args.sh"
+              grep -qx 'HTTPS_PORT=8443' "$installer/install-Docker/args.sh"
+            else
+              # The published install.sh is still one file, without install-Docker
+              sed -i 's/PORTS+=(443)/PORTS+=(8443)/g; s/-p 443:443/-p 8443:443/' "$installer/install.sh"
+              grep -qF 'PORTS+=(8443)' "$installer/install.sh" && grep -qF -- '-p 8443:443' "$installer/install.sh"
+            fi || { echo "::error::The port lines of ${installer}/install.sh have changed, update the sed of this step"; exit 1; }
           done
 
       - name: Install the published version
@@ -102,7 +115,7 @@ jobs:
           extra_args="-it $EDITION"
           [ "$EDITION" != "enterprise" ] || extra_args+=" --licensepath /tmp/docs-license.lic"
           # Docker finds the login of this runner in its configuration
-          sudo DOCKER_CONFIG="$HOME/.docker" bash -x published-install.sh -skiphc true $extra_args </dev/null
+          sudo DOCKER_CONFIG="$HOME/.docker" bash -x published/install.sh -ls true -skiphc true $extra_args </dev/null
           bash .github/scripts/wait-container.sh "$container"
 
           # What the update has to keep
@@ -132,7 +145,7 @@ jobs:
           esac
           echo "image=onlyoffice/${image}" >> "$GITHUB_ENV"
           # The password reaches the installer in its environment, and the installer keeps the registry calls out of the trace
-          sudo --preserve-env=OCI_REGISTRY_PASSWORD bash -x install.sh -un "$USERNAME" -skiphc true $extra_args </dev/null
+          sudo --preserve-env=OCI_REGISTRY_PASSWORD bash -x install.sh -ls true -un "$USERNAME" -skiphc true $extra_args </dev/null
 
       - name: Wait for container to become healthy
         run: bash .github/scripts/wait-container.sh "$container"

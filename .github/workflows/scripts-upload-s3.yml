@@ -46,9 +46,11 @@ jobs:
 
       - name: Upload scripts
         run: |
-          # The shared helpers go first, so that a new entry script never looks for a file that is not published yet
-          aws s3 cp common ${{ secrets.AWS_BUCKET_URL }}/docs/common --acl public-read --recursive --exclude "*" --include "*.sh"
-          aws s3 cp . ${{ secrets.AWS_BUCKET_URL }}/docs --acl public-read --recursive --exclude "*" --include "*.sh" --exclude "common/*" --exclude "tests/*" --exclude ".github/*"
+          # The parts go first, so that a new entry script never looks for a file that is not published yet
+          for FOLDER in common install-{Debian,Docker,RedHat}; do
+            aws s3 cp "$FOLDER" "${{ secrets.AWS_BUCKET_URL }}/docs/$FOLDER" --acl public-read --recursive --exclude "*" --include "*.sh"
+          done
+          aws s3 cp . ${{ secrets.AWS_BUCKET_URL }}/docs --acl public-read --recursive --exclude "*" --include "*.sh" --exclude "*/*"
 
       - name: Invalidate CLOUDFRONT cache
         run: |
