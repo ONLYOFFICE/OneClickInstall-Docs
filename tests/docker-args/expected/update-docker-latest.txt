@@ -1,0 +1,10 @@
+$ install.sh -it community -dv latest -skiphc true -ids pull -ud true
+docker network create \
+    --driver bridge \
+    onlyoffice
+docker pull onlyoffice/documentserver:latest
+get.docker.com
+systemctl enable --now docker
+docker pull onlyoffice/documentserver:latest
+exit code: 0
+

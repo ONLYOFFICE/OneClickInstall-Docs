@@ -24,5 +24,6 @@ docker run \
     onlyoffice/documentserver:10.0.0
 docker rm \
     -f onlyoffice-document-server
+Error: Failed to start ONLYOFFICE DOCUMENT SERVER
 exit code: 1
 

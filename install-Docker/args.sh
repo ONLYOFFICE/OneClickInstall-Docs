@@ -64,6 +64,8 @@ UPDATE="false"
 UNINSTALL="false"
 SKIP_HARDWARE_CHECK="false"
 SKIP_VERSION_CHECK="false"
+# Without a value the installer asks in a terminal
+UPDATE_DOCKER=""
 HELP_TARGET="install.sh"
 
 REGISTRY_URL=""
@@ -101,6 +103,7 @@ parse_arguments() {
             --licensepath ) VARIABLE="DS_LICENSE_PATH" ;;
             -skiphc | --skiphardwarecheck ) VARIABLE="SKIP_HARDWARE_CHECK" ;;
             -skipvc | --skipversioncheck ) VARIABLE="SKIP_VERSION_CHECK" ;;
+            -ud | --updatedocker ) VARIABLE="UPDATE_DOCKER" ;;
             -ht | --helptarget ) VARIABLE="HELP_TARGET" ;;
             # install.sh has read these two already, to load the parts
             -ls | --localscripts ) VARIABLE="LOCAL_SCRIPTS" ;;
@@ -123,6 +126,7 @@ validate_arguments() {
     validate_bool --skiphardwarecheck "${SKIP_HARDWARE_CHECK}"
     validate_bool --skipversioncheck "${SKIP_VERSION_CHECK}"
     validate_bool --localscripts "${LOCAL_SCRIPTS}"
+    [ -z "${UPDATE_DOCKER}" ] || validate_bool --updatedocker "${UPDATE_DOCKER}"
     # Without these an update keeps the settings of the installed container
     if [ -n "${DOCS_PORT}" ]; then
         [[ "${DOCS_PORT}" =~ ^[0-9]+$ ]] || die "Invalid Docs port ${DOCS_PORT}"
@@ -171,6 +175,7 @@ JWT AUTHENTICATION:
 ADVANCED OPTIONS:
 --skiphardwarecheck      <true|false>       Skip hardware check
 --skipversioncheck       <true|false>       Skip version check during update
+--updatedocker           <true|false>       Update Docker when the image needs a newer one, this restarts all containers of the host (default: ask in a terminal)
 --letsencryptdomain      <DOMAIN>           Domain for Let's Encrypt certificate (e.g., docs.example.com)
 --letsencryptmail        <EMAIL>            Admin email for Let's Encrypt (e.g., admin@example.com)
 

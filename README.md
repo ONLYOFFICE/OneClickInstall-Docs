@@ -102,6 +102,7 @@ sudo bash docs-install.sh --help
 | `--password`               | `<PASSWORD>`                 | -                            | Docker registry password                                  |
 | `--externalserver`         | `true` \| `false`            | `true`                       | Expose Docs externally, an update keeps the setting       |
 | `--skipversioncheck`       | `true` \| `false`            | `false`                      | Skip version check                                        |
+| `--updatedocker`           | `true` \| `false`            | *(ask in a terminal)*        | Update Docker if the image needs a newer one, restarts all containers of the host |
 | `--letsencryptdomain`      | `<DOMAIN>`                   | -                            | Domain for Let's Encrypt cert                             |
 | `--letsencryptmail`        | `<EMAIL>`                    | -                            | Admin email for Let's Encrypt                             |
 
@@ -183,8 +184,11 @@ sudo bash docs-install.sh --uninstall true
 | **Disk**     | 40 GB+ free                    |
 | **Swap**     | ≥ 4 GB                         |
 | **Kernel**   | Linux 3.10+ (x86_64)           |
+| **Docker**   | 23.0+ for Docs 10.1+\*\*       |
 
 \* Minimum requirements for test environments. For production, 8 GB RAM or more is recommended.
+
+\*\* Only for the Docker installation. The script installs Docker when there is none. When the installed one is too old, it asks for permission to update it, or needs `--updatedocker true` without a terminal; the update restarts all containers of the host. Check your version with `docker version --format '{{.Server.Version}}'`.
 
 ## ✅ Supported Operating Systems
 

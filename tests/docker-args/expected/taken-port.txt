@@ -26,5 +26,6 @@ exit code: 0
 
 $ install.sh -it community -dv 10.0.1 -skiphc true -u true -dp 8443
 docker pull onlyoffice/documentserver:10.0.1
+Error: Docs port 8443 is reserved for HTTPS. Select another port
 exit code: 1
 
