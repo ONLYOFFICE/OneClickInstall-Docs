@@ -36,3 +36,19 @@ run_installer -it community -di "$WORK_DIR/images.tar" -skiphc true
 scenario failed-start
 FAKE_DOCKER_FAIL_RUN="onlyoffice-document-server"
 run_installer -it community -dv 10.0.0 -skiphc true
+
+# Docker before 23.0 cannot unpack the images since 10.1: the update stops before it touches the container
+scenario old-docker
+FAKE_DOCKER_ENGINE="20.10.24+dfsg1"
+run_installer -it community -dv 10.0.5 -skiphc true
+run_installer -it community -dv 10.1 -skiphc true -u true
+# The compression of these images is not known, so the installer tries to pull them and names the possible reason when that fails
+FAKE_DOCKER_FAIL_PULL="onlyoffice/documentserver:latest"
+run_installer -it community -dv latest -skiphc true -u true
+run_installer -it community -di registry.example.com/onlyoffice/documentserver -dv 10.1 -skiphc true -u true -ids pull
+FAKE_DOCKER_ENGINE="23.0.0"
+run_installer -it community -dv 10.1.0.1 -skiphc true -u true -ids pull
+# Podman unpacks zstd, its version numbers say nothing about that
+FAKE_DOCKER_ENGINE="4.9.3"
+FAKE_DOCKER_SERVER="Podman Engine"
+run_installer -it community -dv 10.1.0.2 -skiphc true -u true -ids pull

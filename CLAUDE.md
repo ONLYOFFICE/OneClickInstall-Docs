@@ -102,6 +102,7 @@ Supported OS: RHEL 8/9, CentOS 8-10 Stream, Amazon Linux 2023, Debian 11-13, Ubu
 - The entry scripts load every part with `load_part` (local with `--localscripts true`, otherwise downloaded); set a variable for other parts with a plain assignment (`export` for child processes), `declare` would keep it inside the function
 - `common/lib.sh`, `deb.sh`, `rpm.sh`, `docs-db.sh`, `docker.sh` and `logging.sh` are the same in OneClickInstall-Workspace and DocSpace-buildtools, `containers.sh` in OneClickInstall-Workspace (apart from the license header): change all the copies
 - Hardware checks (code): 2 CPU cores, 10 GB disk, 4 GB RAM in Docker mode (2 GB in package mode); README documents 40 GB disk and 4 GB swap, which the scripts do not check
+- Docs images since 10.1 have zstd layers, which Docker before 23.0 cannot unpack: `pull_image` stops before the pull of a numeric Docker Hub version and names the possible reason after a failed pull of any other image (`old_docker_hint`), so an update leaves the old container running
 - Three editions: Community, Enterprise, Developer
 - JWT auto-generation if secret not provided
 - Let's Encrypt integration for HTTPS

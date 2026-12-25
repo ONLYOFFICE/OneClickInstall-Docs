@@ -1,0 +1,51 @@
+$ install.sh -it community -dv 10.0.5 -skiphc true
+docker network create \
+    --driver bridge \
+    onlyoffice
+docker pull onlyoffice/documentserver:10.0.5
+docker run \
+    --net onlyoffice \
+    -i \
+    -t \
+    -d \
+    --restart=always \
+    --name onlyoffice-document-server \
+    --stop-timeout 60 \
+    -p 80:80 \
+    -p 443:443 \
+    -e JWT_ENABLED=true \
+    -e JWT_HEADER=AuthorizationJwt \
+    --env-file <JWT_SECRET=<random 1, 32 characters>> \
+    -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
+    -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
+    -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
+    -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
+    -v /app/onlyoffice/DocumentServer/letsencrypt:/etc/letsencrypt \
+    onlyoffice/documentserver:10.0.5
+exit code: 0
+
+$ install.sh -it community -dv 10.1 -skiphc true -u true
+Error: Docs images since 10.1 need Docker 23.0 or later, this host has Docker 20.10.24+dfsg1. Newer versions do not start with the storage drivers aufs, devicemapper and overlay: if docker info shows one of them, write down the settings of the installed containers (docker inspect) and move to overlay2 first. The move hides the containers, so the next run then needs these settings as options and no --update. Update Docker and run this script again: https://docs.docker.com/engine/install/ or, on Debian, Ubuntu, CentOS and Fedora, curl -fsSL https://get.docker.com | sh
+exit code: 1
+
+$ install.sh -it community -dv latest -skiphc true -u true
+docker pull onlyoffice/documentserver:latest
+docker pull onlyoffice/documentserver:latest
+docker pull onlyoffice/documentserver:latest
+Warning: attempt 1 to pull onlyoffice/documentserver:latest failed, trying again
+Warning: attempt 2 to pull onlyoffice/documentserver:latest failed, trying again
+Error: Failed to pull Docker image onlyoffice/documentserver:latest. If the message above is about an invalid tar header, this is the reason: Docs images since 10.1 need Docker 23.0 or later, this host has Docker 20.10.24+dfsg1. Newer versions do not start with the storage drivers aufs, devicemapper and overlay: if docker info shows one of them, write down the settings of the installed containers (docker inspect) and move to overlay2 first. The move hides the containers, so the next run then needs these settings as options and no --update. Update Docker and run this script again: https://docs.docker.com/engine/install/ or, on Debian, Ubuntu, CentOS and Fedora, curl -fsSL https://get.docker.com | sh
+exit code: 1
+
+$ install.sh -it community -di registry.example.com/onlyoffice/documentserver -dv 10.1 -skiphc true -u true -ids pull
+docker pull registry.example.com/onlyoffice/documentserver:10.1
+exit code: 0
+
+$ install.sh -it community -dv 10.1.0.1 -skiphc true -u true -ids pull
+docker pull onlyoffice/documentserver:10.1.0.1
+exit code: 0
+
+$ install.sh -it community -dv 10.1.0.2 -skiphc true -u true -ids pull
+docker pull onlyoffice/documentserver:10.1.0.2
+exit code: 0
+
