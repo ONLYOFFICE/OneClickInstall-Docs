@@ -39,6 +39,18 @@ run_installer -it community -dv 10.0.1 -skiphc true -u true
 run_installer -it community -dv 10.0.2 -skiphc true -u true -dp 9090
 run_installer -it community -dv 10.0.3 -skiphc true -u true -es true
 
+# Such a container has no port bindings, but its ports are open
+scenario host-network
+run_installer -it community -dv 10.0.0 -skiphc true
+[ "$SKIP_SCENARIO" = "true" ] || { : > "$STATE/containers/onlyoffice-document-server/ports"; echo "host false" > "$STATE/containers/onlyoffice-document-server/network"; }
+run_installer -it community -dv 10.0.1 -skiphc true -u true
+
+# An update that cannot get its ports leaves the installed container as it was
+scenario taken-port
+run_installer -it community -dv 10.0.0 -skiphc true
+[ "$SKIP_SCENARIO" = "true" ] || printf '8080:80\n8443:443\n' > "$STATE/containers/onlyoffice-document-server/ports"
+run_installer -it community -dv 10.0.1 -skiphc true -u true -dp 8443
+
 scenario pull-only
 run_installer -it community -dv 10.0.0 -skiphc true -ids pull
 

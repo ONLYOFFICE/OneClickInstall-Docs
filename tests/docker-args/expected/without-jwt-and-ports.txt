@@ -68,6 +68,7 @@ docker run \
     -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
     -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
     onlyoffice/documentserver:9.5.2
+Warning: --docsport 8080 has no effect, because the HTTP port of the installed ONLYOFFICE Docs is closed
 exit code: 0
 
 $ install.sh -it community -dv 9.5.3 -skiphc true -u true -es true

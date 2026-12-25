@@ -1,0 +1,55 @@
+$ install.sh -it community -dv 10.0.0 -skiphc true
+docker network create \
+    --driver bridge \
+    onlyoffice
+docker pull onlyoffice/documentserver:10.0.0
+docker run \
+    --net onlyoffice \
+    -i \
+    -t \
+    -d \
+    --restart=always \
+    --name onlyoffice-document-server \
+    --stop-timeout 60 \
+    -p 80:80 \
+    -p 443:443 \
+    -e JWT_ENABLED=true \
+    -e JWT_HEADER=AuthorizationJwt \
+    --env-file <JWT_SECRET=<random 1, 32 characters>> \
+    -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
+    -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
+    -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
+    -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
+    -v /app/onlyoffice/DocumentServer/letsencrypt:/etc/letsencrypt \
+    onlyoffice/documentserver:10.0.0
+exit code: 0
+
+$ install.sh -it community -dv 10.0.1 -skiphc true -u true
+docker pull onlyoffice/documentserver:10.0.1
+docker exec onlyoffice-document-server test \
+    -x /usr/bin/documentserver-prepare4shutdown
+docker exec onlyoffice-document-server /usr/bin/documentserver-prepare4shutdown
+docker stop onlyoffice-document-server
+docker rm \
+    -f onlyoffice-document-server
+docker run \
+    --net onlyoffice \
+    -i \
+    -t \
+    -d \
+    --restart=always \
+    --name onlyoffice-document-server \
+    --stop-timeout 60 \
+    -p 80:80 \
+    -p 443:443 \
+    -e JWT_ENABLED=true \
+    -e JWT_HEADER=AuthorizationJwt \
+    --env-file <JWT_SECRET=<random 1, 32 characters>> \
+    -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
+    -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
+    -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
+    -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
+    -v /app/onlyoffice/DocumentServer/letsencrypt:/etc/letsencrypt \
+    onlyoffice/documentserver:10.0.1
+exit code: 0
+

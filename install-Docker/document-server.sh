@@ -122,20 +122,41 @@ set_published_ports() {
     local INSTALLED_PORT INSTALLED_HTTPS_PORT INSTALLED_ADDRESS
     INSTALLED_PORT=$(get_published_port "${DOCUMENT_CONTAINER_NAME}" 80)
     INSTALLED_HTTPS_PORT=$(get_published_port "${DOCUMENT_CONTAINER_NAME}" 443)
+    if [ -z "${INSTALLED_PORT}${INSTALLED_HTTPS_PORT}" ] && has_open_ports_without_bindings; then
+        INSTALLED_PORT="80"
+        INSTALLED_HTTPS_PORT="${HTTPS_PORT}"
+    fi
+
     if [ "${USE_AS_EXTERNAL_SERVER}" = "false" ]; then
         DOCS_PORT=""
         HTTPS_PORT=""
     elif [ -n "$1" ] && [ "${USE_AS_EXTERNAL_SERVER}" != "true" ]; then
+        [ -n "${INSTALLED_PORT}" ] || [ -z "${DOCS_PORT}" ] || warn "--docsport ${DOCS_PORT} has no effect, because the HTTP port of the installed ONLYOFFICE Docs is closed"
         INSTALLED_ADDRESS="${INSTALLED_PORT%"${INSTALLED_PORT##*:}"}"
         DOCS_PORT="${INSTALLED_PORT:+${INSTALLED_ADDRESS}${DOCS_PORT:-${INSTALLED_PORT##*:}}}"
         HTTPS_PORT="${INSTALLED_HTTPS_PORT}"
         [ -n "${DOCS_PORT}" ] && [ -n "${HTTPS_PORT}" ] ||
-            echo "The closed ports of the installed ONLYOFFICE Docs stay closed. To open HTTP and HTTPS, run the update with --externalserver true --skipversioncheck true"
+            echo "The closed ports of the installed ONLYOFFICE Docs stay closed. To open HTTP and HTTPS on all addresses of this host, run the update with --externalserver true --skipversioncheck true"
     else
         DOCS_PORT="${DOCS_PORT:-${INSTALLED_PORT##*:}}"
         DOCS_PORT="${DOCS_PORT:-80}"
         [ -z "${INSTALLED_HTTPS_PORT}" ] || HTTPS_PORT="${INSTALLED_HTTPS_PORT##*:}"
     fi
+    [ -z "$1" ] || check_changed_ports "${INSTALLED_PORT##*:}" "${INSTALLED_HTTPS_PORT##*:}"
+}
+
+# A container on the network of the host or with docker run -P, which only an administrator starts
+has_open_ports_without_bindings() {
+    [[ "$(docker inspect --type=container --format='{{.HostConfig.NetworkMode}} {{.HostConfig.PublishAllPorts}}' "${DOCUMENT_CONTAINER_NAME}" 2>/dev/null)" =~ ^host\ |\ true$ ]]
+}
+
+# Stops the update before it removes the container, when the new one could not get its ports: check_changed_ports <installed HTTP port> <installed HTTPS port>
+check_changed_ports() {
+    local PORT="${DOCS_PORT##*:}" SECURE_PORT="${HTTPS_PORT##*:}" CHANGED_PORTS=()
+    [ -z "${PORT}" ] || [ "${PORT}" = "0" ] || [ "${PORT}" != "${SECURE_PORT}" ] || die "Docs port ${PORT} is reserved for HTTPS. Select another port"
+    [ -z "${PORT}" ] || [ "${PORT}" = "$1" ] || CHANGED_PORTS+=("${PORT}")
+    [ -z "${SECURE_PORT}" ] || [ "${SECURE_PORT}" = "$2" ] || CHANGED_PORTS+=("${SECURE_PORT}")
+    [ "${#CHANGED_PORTS[@]}" -eq 0 ] || check_free_ports "${CHANGED_PORTS[@]}"
 }
 
 print_jwt_message() {
