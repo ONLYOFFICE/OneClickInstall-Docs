@@ -80,6 +80,7 @@ pull_document_server() {
         return
     fi
 
+    [ "${INSTALL_DOCUMENT_SERVER}" = "pull" ] || ! keeps_installed_container "${DOCUMENT_CONTAINER_NAME}" || return 0
     resolve_version DOCUMENT_VERSION "${DOCUMENT_IMAGE_NAME}"
     # An update pulls also a version that the host has, its tag may have moved
     pull_image "${DOCUMENT_IMAGE_NAME}" "${DOCUMENT_VERSION}" "${UPDATE}"

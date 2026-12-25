@@ -79,17 +79,18 @@ start_document_server() {
     docker start "$1" || die "Failed to start ONLYOFFICE DOCUMENT SERVER"
 }
 
+# Lets update_docker stop Docs with the open documents saved, Docker itself gives them only a few seconds
+stop_for_docker_update() {
+    stop_prepared_container "${DOCUMENT_CONTAINER_NAME}" save_open_documents
+}
+
 remove_document_server() {
     # Community does not use PostgreSQL, RabbitMQ and Redis since 10.0, but older images still declare their volumes; earlier versions of this script did not mount /etc/letsencrypt, a new certificate is requested then
     check_data_folder "${DOCUMENT_CONTAINER_NAME}" "${DATA_DIR}/data:/var/www/${PRODUCT}/Data"
     warn_about_lost_data "${DOCUMENT_CONTAINER_NAME}" "/etc/${PRODUCT}" /etc/letsencrypt "/var/lib/${PRODUCT}" /usr/share/fonts/truetype/custom \
         /var/lib/postgresql /var/lib/rabbitmq /var/lib/redis
 
-    if docker exec "${DOCUMENT_CONTAINER_NAME}" test -x /usr/bin/documentserver-prepare4shutdown; then
-        docker exec "${DOCUMENT_CONTAINER_NAME}" /usr/bin/documentserver-prepare4shutdown
-    else
-        docker exec "${DOCUMENT_CONTAINER_NAME}" bash /usr/bin/documentserver-prepare4shutdown.sh
-    fi
+    save_open_documents
     remove_container "${DOCUMENT_CONTAINER_NAME}"
 }
 

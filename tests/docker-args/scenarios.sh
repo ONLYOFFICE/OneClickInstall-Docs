@@ -37,18 +37,57 @@ scenario failed-start
 FAKE_DOCKER_FAIL_RUN="onlyoffice-document-server"
 run_installer -it community -dv 10.0.0 -skiphc true
 
-# Docker before 23.0 cannot unpack the images since 10.1: the update stops before it touches the container
+# Docker before 23.0 cannot unpack the images since 10.1: without the permission to update Docker the installer stops before it touches the container
 scenario old-docker
 FAKE_DOCKER_ENGINE="20.10.24+dfsg1"
 run_installer -it community -dv 10.0.5 -skiphc true
 run_installer -it community -dv 10.1 -skiphc true -u true
-# The compression of these images is not known, so the installer tries to pull them and names the possible reason when that fails
-FAKE_DOCKER_FAIL_PULL="onlyoffice/documentserver:latest"
+# Without --update the installed container stays, so its image and Docker do too
+run_installer -it community -dv 10.1 -skiphc true -ud true
+# The compression of these images is not known, so the installer tries to pull them
+FAKE_DOCKER_ZSTD_IMAGE="onlyoffice/documentserver:latest"
 run_installer -it community -dv latest -skiphc true -u true
 run_installer -it community -di registry.example.com/onlyoffice/documentserver -dv 10.1 -skiphc true -u true -ids pull
-FAKE_DOCKER_ENGINE="23.0.0"
-run_installer -it community -dv 10.1.0.1 -skiphc true -u true -ids pull
+# Another error has its three attempts and does not touch Docker
+FAKE_DOCKER_FAIL_PULL="registry.example.com/onlyoffice/documentserver:10.2"
+run_installer -it community -di registry.example.com/onlyoffice/documentserver -dv 10.2 -skiphc true -u true -ids pull -ud true
+# Newer versions of Docker do not start with this storage driver
+FAKE_DOCKER_DRIVER="devicemapper"
+run_installer -it community -dv 10.1 -skiphc true -u true -ud true
+# The new packages would lose the options of the daemon
+FAKE_DOCKER_DRIVER=""
+FAKE_DOCKER_OPTIONS="--data-root /data/docker"
+run_installer -it community -dv 10.1 -skiphc true -u true -ud true
+# The new unit does not read the proxy from this file, and its value may have a password
+FAKE_DOCKER_OPTIONS=""
+mkdir -p "$STATE"/host/{lib/systemd/system,etc/default,etc/docker}
+echo "EnvironmentFile=-/etc/default/docker" > "$STATE/host/lib/systemd/system/docker.service"
+echo 'HTTPS_PROXY="http://user:secret@proxy.example.com:3128"' > "$STATE/host/etc/default/docker"
+run_installer -it community -dv 10.1 -skiphc true -u true -ud true
+# Newer versions of Docker do not start with this setting
+rm "$STATE/host/etc/default/docker"
+echo '{"graph": "/data/docker"}' > "$STATE/host/etc/docker/daemon.json"
+run_installer -it community -dv 10.1 -skiphc true -u true -ud true
 # Podman unpacks zstd, its version numbers say nothing about that
 FAKE_DOCKER_ENGINE="4.9.3"
 FAKE_DOCKER_SERVER="Podman Engine"
 run_installer -it community -dv 10.1.0.2 -skiphc true -u true -ids pull
+
+# The update of Docker saves the open documents first and starts the containers again
+scenario update-docker
+FAKE_DOCKER_ENGINE="20.10.24+dfsg1"
+run_installer -it community -dv 10.0.5 -skiphc true
+# A failed update of Docker starts the containers again too
+FAKE_DOCKER_FAIL_UPDATE="true"
+run_installer -it community -dv 10.1 -skiphc true -u true -ud true
+FAKE_DOCKER_FAIL_UPDATE=""
+# The update removes a container that was started with --rm, so the installer names it
+mkdir -p "$STATE/containers/temporary" && touch "$STATE/containers/temporary/auto-remove"
+run_installer -it community -dv 10.1 -skiphc true -u true -ud true
+# The updated Docker is not updated again
+run_installer -it community -dv 10.1.1 -skiphc true -u true -ids pull -ud true
+
+scenario update-docker-latest
+FAKE_DOCKER_ENGINE="20.10.24+dfsg1"
+FAKE_DOCKER_ZSTD_IMAGE="onlyoffice/documentserver:latest"
+run_installer -it community -dv latest -skiphc true -ids pull -ud true
