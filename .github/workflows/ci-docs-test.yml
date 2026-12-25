@@ -9,6 +9,7 @@ on:
       - 'master'
     paths:
       - '.github/workflows/ci-docs-test.yml'
+      - '.github/scripts/docs-test-version.sh'
       - 'docs-install.sh'
       - 'install-*.sh'
       - 'install-*/**'
@@ -86,6 +87,8 @@ jobs:
       has_arm: ${{ steps.set-matrix.outputs.has_arm }}
       version: ${{ steps.get-version.outputs.version }}
     steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set matrix names
         id: set-matrix
@@ -159,17 +162,18 @@ jobs:
             echo "has_arm=$(jq 'map(select(.distr == "arm")) | length > 0' <<< "$all")"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Get latest release version
+      - name: Get latest Docs test repo version
         id: get-version
+        # The weekly run installs the released Docs, a run with package_url its own package
+        if: github.event_name != 'schedule' && github.event.inputs.package_url == ''
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
         run: |
           git config --global 'credential.https://${{ secrets.GITEA_HOST }}.helper' "store --file=${RUNNER_TEMP}/gitea-credentials"
           [[ "$GITEA_TOKEN" == *:* ]] || GITEA_TOKEN+=":"
           printf 'url=https://%s@%s\n\n' "$GITEA_TOKEN" '${{ secrets.GITEA_HOST }}' | git credential approve
-          VERSION=$(git ls-remote --heads "https://${{ secrets.GITEA_HOST }}/ONLYOFFICE/document-server-package" \
-            'refs/heads/release/v*' 'refs/heads/hotfix/v*' | awk -F/ '{print $NF}' | sed 's/^v//' | sort -Vr | head -n1)
-          echo "version=${VERSION:-99.99.99}" >> "$GITHUB_OUTPUT"
+          VERSION=$(bash .github/scripts/docs-test-version.sh "https://${{ secrets.GITEA_HOST }}/ONLYOFFICE/document-server-package")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
   vagrant-up:
     name: "${{ matrix.name }}"
@@ -306,10 +310,10 @@ jobs:
             export ARGUMENTS="-arg '--skiphardwarecheck true'"
           else
             export DOWNLOAD_SCRIPT='-ds false'
-            export VER="-v ${VER}"
             if [ -n "${PACKAGE_FILE:-}" ]; then
               export ARGUMENTS="-arg '--skiphardwarecheck true --localscripts true --packagepath /home/vagrant/${PACKAGE_FILE}'"
             else
+              export VER="-v ${VER}"
               export TEST_REPO='-tr true'
               export ARGUMENTS="-arg '--skiphardwarecheck true --localscripts true'"
             fi
