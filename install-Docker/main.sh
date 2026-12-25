@@ -56,10 +56,7 @@ main() {
 }
 
 check_ports() {
-    [[ "${DOCS_PORT}" =~ ^[0-9]+$ ]] || die "Invalid Docs port ${DOCS_PORT}"
-    [ "${USE_AS_EXTERNAL_SERVER}" = "true" ] || return 0
-    [ "${DOCS_PORT}" -ne "${HTTPS_PORT}" ] || die "Docs port ${DOCS_PORT} is reserved. Select another port"
-    check_free_ports "${DOCS_PORT}" "${HTTPS_PORT}"
+    [ "${USE_AS_EXTERNAL_SERVER}" = "false" ] || check_free_ports "${DOCS_PORT:-80}" "${HTTPS_PORT}"
 }
 
 start_installation() {

@@ -47,7 +47,8 @@ NETWORK="${PRODUCT}"
 DOCUMENT_CONTAINER_NAME="onlyoffice-document-server"
 DOCUMENT_IMAGE_NAME=""
 DOCUMENT_VERSION=""
-DOCS_PORT=80
+# Stays empty without the parameter: an update then keeps the published ports of the installed container
+DOCS_PORT=""
 HTTPS_PORT=443
 DS_LICENSE_PATH="${DS_LICENSE_PATH:-}"
 LETS_ENCRYPT_DOMAIN=""
@@ -58,7 +59,7 @@ JWT_HEADER=""
 
 INSTALLATION_TYPE="ENTERPRISE"
 INSTALL_DOCUMENT_SERVER="true"
-USE_AS_EXTERNAL_SERVER="true"
+USE_AS_EXTERNAL_SERVER=""
 UPDATE="false"
 UNINSTALL="false"
 SKIP_HARDWARE_CHECK="false"
@@ -119,11 +120,15 @@ validate_arguments() {
     validate_choice --installdocs "${INSTALL_DOCUMENT_SERVER}" true false pull
     validate_bool --update "${UPDATE}"
     validate_bool --uninstall "${UNINSTALL}"
-    validate_bool --externalserver "${USE_AS_EXTERNAL_SERVER}"
     validate_bool --skiphardwarecheck "${SKIP_HARDWARE_CHECK}"
     validate_bool --skipversioncheck "${SKIP_VERSION_CHECK}"
     validate_bool --localscripts "${LOCAL_SCRIPTS}"
     # Without these an update keeps the settings of the installed container
+    if [ -n "${DOCS_PORT}" ]; then
+        [[ "${DOCS_PORT}" =~ ^[0-9]+$ ]] || die "Invalid Docs port ${DOCS_PORT}"
+        [ "${DOCS_PORT}" -ne "${HTTPS_PORT}" ] || die "Docs port ${DOCS_PORT} is reserved. Select another port"
+    fi
+    [ -z "${USE_AS_EXTERNAL_SERVER}" ] || validate_bool --externalserver "${USE_AS_EXTERNAL_SERVER}"
     [ -z "${JWT_ENABLED}" ] || validate_bool --jwtenabled "${JWT_ENABLED}"
     [ -z "${WOPI_ENABLED}" ] || validate_bool --wopienabled "${WOPI_ENABLED}"
     [ -z "${DS_LICENSE_PATH}" ] || [ -f "${DS_LICENSE_PATH}" ] || die "license file not found: ${DS_LICENSE_PATH}"
@@ -153,9 +158,9 @@ DOCUMENT SERVER OPTIONS:
 --documentimage          <name|path>        Document image name or .tar.gz file path
 --documentversion        <VERSION_TAG>      Document version tag
 --installdocs            <true|false|pull>  Install or update Document Server
---docsport               <PORT>             Port for ONLYOFFICE Docs (default: ${DOCS_PORT})
+--docsport               <PORT>             Port for ONLYOFFICE Docs (default: 80, an update keeps the current one)
 --licensepath            <FILE>             Enterprise or Developer license file
---externalserver         <true|false>       Expose Docs externally (default: true)
+--externalserver         <true|false>       Expose Docs externally (default: true, an update keeps the current setting)
 --wopienabled            <true|false>       Enable WOPI protocol
 
 JWT AUTHENTICATION:

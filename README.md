@@ -86,7 +86,7 @@ sudo bash docs-install.sh --help
 | `--wopienabled`       | `true` \| `false`                          | `false`            | Enable WOPI protocol             |
 | `--localscripts`      | `true` \| `false`                          | `false`            | Run local scripts                |
 | `--logging`           | `true` \| `false`                          | `true`             | Keep a log if installation fails |
-| `--docsport`          | `<PORT>`                                   | `80`               | Docs port                        |
+| `--docsport`          | `<PORT>`                                   | `80`               | Docs port, kept on Docker update |
 | `--uninstall`         | `true` \| `false`                          | `false`            | Uninstall ONLYOFFICE Docs        |
 
 ### Docker flags
@@ -100,7 +100,7 @@ sudo bash docs-install.sh --help
 | `--registry`               | `<URL>`                      | -                            | Docker registry URL                                       |
 | `--username`               | `<USERNAME>`                 | -                            | Docker registry username                                  |
 | `--password`               | `<PASSWORD>`                 | -                            | Docker registry password                                  |
-| `--externalserver`         | `true` \| `false`            | `true`                       | Expose Docs externally                                    |
+| `--externalserver`         | `true` \| `false`            | `true`                       | Expose Docs externally, an update keeps the setting       |
 | `--skipversioncheck`       | `true` \| `false`            | `false`                      | Skip version check                                        |
 | `--letsencryptdomain`      | `<DOMAIN>`                   | -                            | Domain for Let's Encrypt cert                             |
 | `--letsencryptmail`        | `<EMAIL>`                    | -                            | Admin email for Let's Encrypt                             |

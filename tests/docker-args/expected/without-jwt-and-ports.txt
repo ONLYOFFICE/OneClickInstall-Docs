@@ -20,3 +20,105 @@ docker run \
     onlyoffice/documentserver:9.5.0
 exit code: 0
 
+$ install.sh -it community -dv 9.5.1 -skiphc true -u true
+docker pull onlyoffice/documentserver:9.5.1
+docker exec onlyoffice-document-server test \
+    -x /usr/bin/documentserver-prepare4shutdown
+docker exec onlyoffice-document-server /usr/bin/documentserver-prepare4shutdown
+docker stop onlyoffice-document-server
+docker rm \
+    -f onlyoffice-document-server
+docker run \
+    --net onlyoffice \
+    -i \
+    -t \
+    -d \
+    --restart=always \
+    --name onlyoffice-document-server \
+    --stop-timeout 60 \
+    -e JWT_ENABLED=false \
+    -e JWT_HEADER=AuthorizationJwt \
+    -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
+    -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
+    -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
+    -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
+    onlyoffice/documentserver:9.5.1
+exit code: 0
+
+$ install.sh -it community -dv 9.5.2 -skiphc true -u true -dp 8080
+docker pull onlyoffice/documentserver:9.5.2
+docker exec onlyoffice-document-server test \
+    -x /usr/bin/documentserver-prepare4shutdown
+docker exec onlyoffice-document-server /usr/bin/documentserver-prepare4shutdown
+docker stop onlyoffice-document-server
+docker rm \
+    -f onlyoffice-document-server
+docker run \
+    --net onlyoffice \
+    -i \
+    -t \
+    -d \
+    --restart=always \
+    --name onlyoffice-document-server \
+    --stop-timeout 60 \
+    -e JWT_ENABLED=false \
+    -e JWT_HEADER=AuthorizationJwt \
+    -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
+    -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
+    -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
+    -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
+    onlyoffice/documentserver:9.5.2
+exit code: 0
+
+$ install.sh -it community -dv 9.5.3 -skiphc true -u true -es true
+docker pull onlyoffice/documentserver:9.5.3
+docker exec onlyoffice-document-server test \
+    -x /usr/bin/documentserver-prepare4shutdown
+docker exec onlyoffice-document-server /usr/bin/documentserver-prepare4shutdown
+docker stop onlyoffice-document-server
+docker rm \
+    -f onlyoffice-document-server
+docker run \
+    --net onlyoffice \
+    -i \
+    -t \
+    -d \
+    --restart=always \
+    --name onlyoffice-document-server \
+    --stop-timeout 60 \
+    -p 80:80 \
+    -p 443:443 \
+    -e JWT_ENABLED=false \
+    -e JWT_HEADER=AuthorizationJwt \
+    -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
+    -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
+    -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
+    -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
+    onlyoffice/documentserver:9.5.3
+exit code: 0
+
+$ install.sh -it community -dv 9.5.4 -skiphc true -u true -es false
+docker pull onlyoffice/documentserver:9.5.4
+docker exec onlyoffice-document-server test \
+    -x /usr/bin/documentserver-prepare4shutdown
+docker exec onlyoffice-document-server /usr/bin/documentserver-prepare4shutdown
+docker stop onlyoffice-document-server
+docker rm \
+    -f onlyoffice-document-server
+docker run \
+    --net onlyoffice \
+    -i \
+    -t \
+    -d \
+    --restart=always \
+    --name onlyoffice-document-server \
+    --stop-timeout 60 \
+    -e JWT_ENABLED=false \
+    -e JWT_HEADER=AuthorizationJwt \
+    -v /app/onlyoffice/DocumentServer/data:/var/www/onlyoffice/Data \
+    -v /app/onlyoffice/DocumentServer/logs:/var/log/onlyoffice \
+    -v /app/onlyoffice/DocumentServer/fonts:/usr/share/fonts/truetype/custom \
+    -v /app/onlyoffice/DocumentServer/forgotten:/var/lib/onlyoffice/documentserver/App_Data/cache/files/forgotten \
+    onlyoffice/documentserver:9.5.4
+exit code: 0
+

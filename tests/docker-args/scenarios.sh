@@ -19,12 +19,25 @@ scenario developer-all-options
 run_installer -it developer -dv 10.0.0 -skiphc true -dp 8080 -je true -jh CustomHeader -js "given secret" -we true -led docs.example.com -lem admin@example.com -un user -p password
 # Containers of the earlier installers have no such mount: the update must not stop because of it
 [ "$SKIP_SCENARIO" = "true" ] || sed -i '\|:/etc/letsencrypt$|d' "$STATE/containers/onlyoffice-document-server/binds"
-# The settings of the container survive an update that does not repeat them
-run_installer -it developer -dv 10.0.1 -skiphc true -u true -dp 8080
+# The settings and the ports of the container survive an update that does not repeat them
+run_installer -it developer -dv 10.0.1 -skiphc true -u true
+run_installer -it developer -dv 10.0.2 -skiphc true -u true -dp 9090
 
 # Docs before 10.0 gets no mount for its certificate
 scenario without-jwt-and-ports
 run_installer -it community -dv 9.5.0 -skiphc true -je false -es false
+run_installer -it community -dv 9.5.1 -skiphc true -u true
+run_installer -it community -dv 9.5.2 -skiphc true -u true -dp 8080
+run_installer -it community -dv 9.5.3 -skiphc true -u true -es true
+run_installer -it community -dv 9.5.4 -skiphc true -u true -es false
+
+# A container that was started by hand behind a proxy of the host
+scenario port-on-one-address
+run_installer -it community -dv 10.0.0 -skiphc true
+[ "$SKIP_SCENARIO" = "true" ] || echo "127.0.0.1:8080:80" > "$STATE/containers/onlyoffice-document-server/ports"
+run_installer -it community -dv 10.0.1 -skiphc true -u true
+run_installer -it community -dv 10.0.2 -skiphc true -u true -dp 9090
+run_installer -it community -dv 10.0.3 -skiphc true -u true -es true
 
 scenario pull-only
 run_installer -it community -dv 10.0.0 -skiphc true -ids pull

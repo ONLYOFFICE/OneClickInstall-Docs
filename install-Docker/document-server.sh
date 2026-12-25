@@ -53,6 +53,7 @@ install_document_server() {
         inherit_setting "${SETTING}" "${DOCUMENT_CONTAINER_NAME}" "${SETTING}"
     done
     set_default_jwt_parameters
+    set_published_ports "${INSTALLED_ID}"
     [ -z "${INSTALLED_ID}" ] || remove_document_server
     run_document_server "${INSTALLED_ID}"
 }
@@ -116,6 +117,27 @@ set_default_jwt_parameters() {
     resume_xtrace
 }
 
+# Sets the ports that the new container publishes, an empty one stays closed. An update opens nothing new without --externalserver true: set_published_ports [ID of the installed container]
+set_published_ports() {
+    local INSTALLED_PORT INSTALLED_HTTPS_PORT INSTALLED_ADDRESS
+    INSTALLED_PORT=$(get_published_port "${DOCUMENT_CONTAINER_NAME}" 80)
+    INSTALLED_HTTPS_PORT=$(get_published_port "${DOCUMENT_CONTAINER_NAME}" 443)
+    if [ "${USE_AS_EXTERNAL_SERVER}" = "false" ]; then
+        DOCS_PORT=""
+        HTTPS_PORT=""
+    elif [ -n "$1" ] && [ "${USE_AS_EXTERNAL_SERVER}" != "true" ]; then
+        INSTALLED_ADDRESS="${INSTALLED_PORT%"${INSTALLED_PORT##*:}"}"
+        DOCS_PORT="${INSTALLED_PORT:+${INSTALLED_ADDRESS}${DOCS_PORT:-${INSTALLED_PORT##*:}}}"
+        HTTPS_PORT="${INSTALLED_HTTPS_PORT}"
+        [ -n "${DOCS_PORT}" ] && [ -n "${HTTPS_PORT}" ] ||
+            echo "The closed ports of the installed ONLYOFFICE Docs stay closed. To open HTTP and HTTPS, run the update with --externalserver true --skipversioncheck true"
+    else
+        DOCS_PORT="${DOCS_PORT:-${INSTALLED_PORT##*:}}"
+        DOCS_PORT="${DOCS_PORT:-80}"
+        [ -z "${INSTALLED_HTTPS_PORT}" ] || HTTPS_PORT="${INSTALLED_HTTPS_PORT##*:}"
+    fi
+}
+
 print_jwt_message() {
     local DOCUMENT_SERVER_ID
     [ -n "${JWT_MESSAGE:-}" ] || return 0
@@ -129,9 +151,8 @@ run_document_server() {
     # On a stop the container saves the open documents first; Docker kills it after 10 s by default
     local ARGS=(--name "${DOCUMENT_CONTAINER_NAME}" --stop-timeout 60)
 
-    if [ "${USE_AS_EXTERNAL_SERVER}" = "true" ]; then
-        ARGS+=(-p "${DOCS_PORT}:80" -p "${HTTPS_PORT}:443")
-    fi
+    [ -z "${DOCS_PORT}" ] || ARGS+=(-p "${DOCS_PORT}:80")
+    [ -z "${HTTPS_PORT}" ] || ARGS+=(-p "${HTTPS_PORT}:443")
 
     ARGS+=(-e "JWT_ENABLED=${JWT_ENABLED}" -e "JWT_HEADER=${JWT_HEADER}")
     pause_xtrace

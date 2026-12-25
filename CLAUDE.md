@@ -54,7 +54,7 @@ sudo bash docs-install.sh
 
 # Key flags
 --installationtype    community|enterprise|developer
---docsport            <PORT>     (default: 80)
+--docsport            <PORT>     (default: 80, a Docker update keeps the current one)
 --jwtenabled          true|false
 --jwtsecret           <SECRET>
 --letsencryptdomain   <DOMAIN>
