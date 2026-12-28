@@ -1,0 +1,8 @@
+$ install.sh -it community -dv 10.0.0 -skiphc true -dp 80800
+Error: Invalid Docs port 80800
+exit code: 1
+
+$ install.sh -it community -dv 10.0.0 -skiphc true -dp 08080
+Error: Invalid Docs port 08080
+exit code: 1
+

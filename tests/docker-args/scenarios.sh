@@ -19,12 +19,61 @@ scenario developer-all-options
 run_installer -it developer -dv 10.0.0 -skiphc true -dp 8080 -je true -jh CustomHeader -js "given secret" -we true -led docs.example.com -lem admin@example.com -un user -p password
 # Containers of the earlier installers have no such mount: the update must not stop because of it
 [ "$SKIP_SCENARIO" = "true" ] || sed -i '\|:/etc/letsencrypt$|d' "$STATE/containers/onlyoffice-document-server/binds"
-# The settings of the container survive an update that does not repeat them
-run_installer -it developer -dv 10.0.1 -skiphc true -u true -dp 8080
+# The settings and the ports of the container survive an update that does not repeat them
+run_installer -it developer -dv 10.0.1 -skiphc true -u true
+run_installer -it developer -dv 10.0.2 -skiphc true -u true -dp 9090
 
 # Docs before 10.0 gets no mount for its certificate
 scenario without-jwt-and-ports
 run_installer -it community -dv 9.5.0 -skiphc true -je false -es false
+run_installer -it community -dv 9.5.1 -skiphc true -u true
+run_installer -it community -dv 9.5.2 -skiphc true -u true -dp 8080
+run_installer -it community -dv 9.5.3 -skiphc true -u true -es true
+run_installer -it community -dv 9.5.4 -skiphc true -u true -es false
+
+# A container that was started by hand behind a proxy of the host. An update keeps its first address and warns about the second one
+scenario port-on-one-address
+run_installer -it community -dv 10.0.0 -skiphc true
+[ "$SKIP_SCENARIO" = "true" ] || printf '127.0.0.1:8080:80\n192.0.2.10:8080:80\n' > "$STATE/containers/onlyoffice-document-server/ports"
+run_installer -it community -dv 10.0.1 -skiphc true -u true
+# The proxy has the HTTPS port of Docs on the other addresses, which does not matter for an update that keeps this port
+[ "$SKIP_SCENARIO" = "true" ] || { echo "127.0.0.1:443:443" >> "$STATE/containers/onlyoffice-document-server/ports"; echo 443 > "$STATE/busy-ports"; }
+run_installer -it community -dv 10.0.2 -skiphc true -u true -dp 9090
+[ "$SKIP_SCENARIO" = "true" ] || rm "$STATE/busy-ports"
+run_installer -it community -dv 10.0.3 -skiphc true -u true -es true
+
+# Such a container has no port bindings, but its ports are open
+scenario host-network
+run_installer -it community -dv 10.0.0 -skiphc true
+[ "$SKIP_SCENARIO" = "true" ] || { : > "$STATE/containers/onlyoffice-document-server/ports"; echo "host false" > "$STATE/containers/onlyoffice-document-server/network"; }
+run_installer -it community -dv 10.0.1 -skiphc true -u true
+
+# An update that cannot get its ports leaves the installed container as it was
+scenario taken-port
+run_installer -it community -dv 10.0.0 -skiphc true
+[ "$SKIP_SCENARIO" = "true" ] || printf '8080:80\n8443:443\n' > "$STATE/containers/onlyoffice-document-server/ports"
+run_installer -it community -dv 10.0.1 -skiphc true -u true -dp 8443
+# On the network of the host only a stop shows that another program has 443. The installed container starts again
+[ "$SKIP_SCENARIO" = "true" ] || { : > "$STATE/containers/onlyoffice-document-server/ports"; echo "host false" > "$STATE/containers/onlyoffice-document-server/network"; echo 443 > "$STATE/busy-ports"; }
+run_installer -it community -dv 10.0.1 -skiphc true -u true
+# One started with -P does not stop, it would get other random ports
+[ "$SKIP_SCENARIO" = "true" ] || echo "onlyoffice true" > "$STATE/containers/onlyoffice-document-server/network"
+run_installer -it community -dv 10.0.1 -skiphc true -u true
+# Another program has taken the port of the stopped container, which stays stopped
+[ "$SKIP_SCENARIO" = "true" ] || { printf '8080:80\n8443:443\n' > "$STATE/containers/onlyoffice-document-server/ports"; touch "$STATE/containers/onlyoffice-document-server/stopped"; echo 8080 > "$STATE/busy-ports"; }
+run_installer -it community -dv 10.0.1 -skiphc true -u true
+
+# Docker removes such a container when it stops, so an update that finds a port busy leaves it alone, also when Docs has this port itself
+scenario started-with-rm
+run_installer -it community -dv 10.0.0 -skiphc true
+[ "$SKIP_SCENARIO" = "true" ] || { touch "$STATE/containers/onlyoffice-document-server/auto-remove"; echo "127.0.0.1:8080:80" > "$STATE/containers/onlyoffice-document-server/ports"; echo 8080 > "$STATE/busy-ports"; }
+run_installer -it community -dv 10.0.1 -skiphc true -u true -es true
+run_installer -it community -dv 10.0.1 -skiphc true -u true -dp 9090
+
+# Docker would refuse such a port only after the update has removed the installed container
+scenario wrong-port
+run_installer -it community -dv 10.0.0 -skiphc true -dp 80800
+run_installer -it community -dv 10.0.0 -skiphc true -dp 08080
 
 scenario pull-only
 run_installer -it community -dv 10.0.0 -skiphc true -ids pull

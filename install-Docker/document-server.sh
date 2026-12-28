@@ -53,6 +53,7 @@ install_document_server() {
         inherit_setting "${SETTING}" "${DOCUMENT_CONTAINER_NAME}" "${SETTING}"
     done
     set_default_jwt_parameters
+    set_published_ports "${INSTALLED_ID}"
     [ -z "${INSTALLED_ID}" ] || remove_document_server
     run_document_server "${INSTALLED_ID}"
 }
@@ -90,7 +91,8 @@ remove_document_server() {
     warn_about_lost_data "${DOCUMENT_CONTAINER_NAME}" "/etc/${PRODUCT}" /etc/letsencrypt "/var/lib/${PRODUCT}" /usr/share/fonts/truetype/custom \
         /var/lib/postgresql /var/lib/rabbitmq /var/lib/redis
 
-    save_open_documents
+    check_new_ports
+    ! container_is_running "${DOCUMENT_CONTAINER_NAME}" || save_open_documents
     remove_container "${DOCUMENT_CONTAINER_NAME}"
 }
 
@@ -117,6 +119,68 @@ set_default_jwt_parameters() {
     resume_xtrace
 }
 
+# Sets the ports that the new container publishes, an empty one stays closed, and NEW_PORTS to those that it does not take over. An update opens nothing new without --externalserver true: set_published_ports [ID of the installed container]
+set_published_ports() {
+    local INSTALLED_PORT INSTALLED_HTTPS_PORT INSTALLED_ADDRESS HELD_PORTS PORT
+    INSTALLED_PORT=$(get_published_port "${DOCUMENT_CONTAINER_NAME}" 80)
+    INSTALLED_HTTPS_PORT=$(get_published_port "${DOCUMENT_CONTAINER_NAME}" 443)
+    HELD_PORTS=" ${INSTALLED_PORT} ${INSTALLED_HTTPS_PORT} "
+    # Such a container, which only an administrator starts, has open ports without bindings
+    if [ -z "${INSTALLED_PORT}${INSTALLED_HTTPS_PORT}" ] && [[ "$(get_network_settings)" =~ ^host\ |\ true$ ]]; then
+        INSTALLED_PORT="80"
+        INSTALLED_HTTPS_PORT="${HTTPS_PORT}"
+    fi
+
+    if [ "${USE_AS_EXTERNAL_SERVER}" = "false" ]; then
+        DOCS_PORT=""
+        HTTPS_PORT=""
+    elif [ -n "$1" ] && [ "${USE_AS_EXTERNAL_SERVER}" != "true" ]; then
+        [ -n "${INSTALLED_PORT}" ] || [ -z "${DOCS_PORT}" ] || warn "--docsport ${DOCS_PORT} has no effect, because the HTTP port of the installed ONLYOFFICE Docs is closed"
+        INSTALLED_ADDRESS="${INSTALLED_PORT%"${INSTALLED_PORT##*:}"}"
+        DOCS_PORT="${INSTALLED_PORT:+${INSTALLED_ADDRESS}${DOCS_PORT:-${INSTALLED_PORT##*:}}}"
+        HTTPS_PORT="${INSTALLED_HTTPS_PORT}"
+        [ -n "${DOCS_PORT}" ] && [ -n "${HTTPS_PORT}" ] ||
+            echo "The closed ports of the installed ONLYOFFICE Docs stay closed. To open HTTP and HTTPS on all addresses of this host, run the update with --externalserver true --skipversioncheck true"
+    else
+        DOCS_PORT="${DOCS_PORT:-${INSTALLED_PORT##*:}}"
+        DOCS_PORT="${DOCS_PORT:-80}"
+        [ -z "${INSTALLED_HTTPS_PORT}" ] || HTTPS_PORT="${INSTALLED_HTTPS_PORT##*:}"
+    fi
+
+    # A new installation has checked its ports before; a stopped container holds none
+    NEW_PORTS=()
+    container_is_running "${DOCUMENT_CONTAINER_NAME}" || HELD_PORTS=""
+    [ -n "$1" ] && [ "${HELD_PORTS}" != " ${DOCS_PORT} ${HTTPS_PORT} " ] || return 0
+    # Docker chooses a free port for 0
+    [ -z "${DOCS_PORT}" ] || [ "${DOCS_PORT##*:}" = "0" ] || [ "${DOCS_PORT##*:}" != "${HTTPS_PORT##*:}" ] || die "Docs port ${DOCS_PORT##*:} is reserved for HTTPS. Select another port"
+    for PORT in "${DOCS_PORT}" "${HTTPS_PORT}"; do
+        [ -z "${PORT}" ] || [ "${PORT##*:}" = "0" ] || [[ "${HELD_PORTS}" == *" ${PORT} "* ]] || NEW_PORTS+=("${PORT##*:}")
+    done
+}
+
+# Prints the network of the installed container, and "true" after it when docker run -P has given it random ports
+get_network_settings() {
+    docker inspect --type=container --format='{{.HostConfig.NetworkMode}} {{.HostConfig.PublishAllPorts}}' "${DOCUMENT_CONTAINER_NAME}" 2>/dev/null
+}
+
+# Stops the update when another program has a port of the new container, the installed one stays as it was then
+check_new_ports() {
+    [ "${#NEW_PORTS[@]}" -gt 0 ] || return 0
+    if running_containers true | grep -qxF -- "${DOCUMENT_CONTAINER_NAME}"; then
+        # Docker removes this container when it stops, and without a stop nothing tells whether Docs or another program has a port
+        ( check_free_ports "${NEW_PORTS[@]}" ) ||
+            die "the update leaves ${DOCUMENT_CONTAINER_NAME} as it was: it was started with --rm, so Docker would remove it on the stop that a full check of the ports needs. Free the ports, or run the update without --externalserver and --docsport to keep the current ones. A container that has these ports itself can only be replaced by hand"
+    elif container_is_running "${DOCUMENT_CONTAINER_NAME}" && [[ "$(get_network_settings)" != *" true" ]]; then
+        # Without the installed container only other programs can listen on these ports
+        save_open_documents
+        docker stop "${DOCUMENT_CONTAINER_NAME}"
+        ( check_free_ports "${NEW_PORTS[@]}" ) || { docker start "${DOCUMENT_CONTAINER_NAME}"; exit 1; }
+    else
+        # One started with -P does not have these ports, and a stop would give it other random ones
+        check_free_ports "${NEW_PORTS[@]}"
+    fi
+}
+
 print_jwt_message() {
     local DOCUMENT_SERVER_ID
     [ -n "${JWT_MESSAGE:-}" ] || return 0
@@ -130,9 +194,8 @@ run_document_server() {
     # On a stop the container saves the open documents first; Docker kills it after 10 s by default
     local ARGS=(--name "${DOCUMENT_CONTAINER_NAME}" --stop-timeout 60)
 
-    if [ "${USE_AS_EXTERNAL_SERVER}" = "true" ]; then
-        ARGS+=(-p "${DOCS_PORT}:80" -p "${HTTPS_PORT}:443")
-    fi
+    [ -z "${DOCS_PORT}" ] || ARGS+=(-p "${DOCS_PORT}:80")
+    [ -z "${HTTPS_PORT}" ] || ARGS+=(-p "${HTTPS_PORT}:443")
 
     ARGS+=(-e "JWT_ENABLED=${JWT_ENABLED}" -e "JWT_HEADER=${JWT_HEADER}")
     pause_xtrace
