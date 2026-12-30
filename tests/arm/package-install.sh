@@ -68,7 +68,6 @@ prepare_centos() {
 }
 
 boot_guest() {
-    sudo rm -rf /usr/local/lib/android || true
     # The guest shares the runner's network, so nothing on the runner may hold the ports Docs needs
     sudo systemctl stop mysql postgresql nginx apache2 redis-server rabbitmq-server 2>/dev/null || true
     sudo apt-get -o Acquire::Retries=5 update
